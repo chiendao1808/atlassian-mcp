@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
@@ -192,14 +193,20 @@ func TestGetIssuePreAuthSendsNoNetworkRequest(t *testing.T) {
 }
 
 func TestAuthenticateActivatesOnlyAfterServerInfoAndMyself(t *testing.T) {
-	var paths []string
+	type observedRequest struct {
+		path string
+		auth string
+	}
+	var requests []observedRequest
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		paths = append(paths, r.URL.Path)
+		requests = append(requests, observedRequest{path: r.URL.Path, auth: r.Header.Get("Authorization")})
 		switch r.URL.Path {
 		case "/rest/api/2/serverInfo":
 			_ = json.NewEncoder(w).Encode(map[string]any{"version": "6.4.14"})
 		case "/rest/api/2/myself":
 			_ = json.NewEncoder(w).Encode(map[string]any{"name": "alice", "displayName": "Alice"})
+		case "/rest/api/2/issue/PROJ-1":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "10001", "key": "PROJ-1"})
 		default:
 			http.NotFound(w, r)
 		}
@@ -211,8 +218,19 @@ func TestAuthenticateActivatesOnlyAfterServerInfoAndMyself(t *testing.T) {
 	if !out.Success {
 		t.Fatalf("out=%+v", out)
 	}
-	if got := paths; len(got) != 2 || got[0] != "/rest/api/2/serverInfo" || got[1] != "/rest/api/2/myself" {
-		t.Fatalf("paths=%v", got)
+	got := svc.GetIssue(context.Background(), GetIssueInput{IssueIDOrKey: "PROJ-1"})
+	if !got.Success || got.Error != nil {
+		t.Fatalf("gated business request=%+v", got)
+	}
+	wantAuth := "Basic " + basicAuthValue("alice", "secret")
+	wantPaths := []string{"/rest/api/2/serverInfo", "/rest/api/2/myself", "/rest/api/2/issue/PROJ-1"}
+	if len(requests) != len(wantPaths) {
+		t.Fatalf("requests=%+v, want %d requests", requests, len(wantPaths))
+	}
+	for i, wantPath := range wantPaths {
+		if requests[i].path != wantPath || requests[i].auth != wantAuth {
+			t.Fatalf("request %d=%+v, want path=%q auth=%q", i, requests[i], wantPath, wantAuth)
+		}
 	}
 }
 
@@ -3283,50 +3301,7 @@ func TestJiraComponentMCPDispatchPreAuthAndRedactedErrors(t *testing.T) {
 }
 
 func TestJiraToolDefinitionsHaveSecurityAnnotations(t *testing.T) {
-	defs := Definitions()
-	seen := map[string]bool{}
-	for _, def := range defs {
-		if seen[def.Name] {
-			t.Fatalf("duplicate tool name %s", def.Name)
-		}
-		seen[def.Name] = true
-		if def.Annotations == nil || def.Annotations.OpenWorldHint == nil || !*def.Annotations.OpenWorldHint {
-			t.Fatalf("%s missing open-world annotation", def.Name)
-		}
-		if def.Name == "jira_get_issue" && !def.Annotations.ReadOnlyHint {
-			t.Fatal("jira_get_issue must be read-only")
-		}
-		if def.Name == "jira_add_issue_comment" && (def.Annotations.ReadOnlyHint || def.Annotations.DestructiveHint == nil || *def.Annotations.DestructiveHint) {
-			t.Fatal("comment tool should be additive write")
-		}
-		switch def.Name {
-		case "jira_search_issues":
-			if !def.Annotations.ReadOnlyHint {
-				t.Fatal("jira_search_issues must be read-only")
-			}
-		case "jira_create_issue", "jira_bulk_create_issues":
-			if def.Annotations.ReadOnlyHint || def.Annotations.DestructiveHint == nil || *def.Annotations.DestructiveHint {
-				t.Fatalf("%s should be additive write", def.Name)
-			}
-		case "jira_delete_issue", "jira_assign_issue", "jira_update_issue_comment", "jira_delete_issue_comment", "jira_delete_issue_attachment",
-			"jira_remove_issue_watcher", "jira_unvote_issue", "jira_update_component", "jira_delete_component":
-			if def.Annotations.ReadOnlyHint || def.Annotations.DestructiveHint == nil || !*def.Annotations.DestructiveHint {
-				t.Fatalf("%s should be destructive", def.Name)
-			}
-		case "jira_list_issue_comments", "jira_list_issue_transitions", "jira_list_issue_worklogs", "jira_get_issue_watchers",
-			"jira_get_component", "jira_get_component_issue_count", "jira_list_project_components":
-			if !def.Annotations.ReadOnlyHint {
-				t.Fatalf("%s must be read-only", def.Name)
-			}
-		case "jira_add_issue_attachment", "jira_add_issue_worklog", "jira_add_issue_watcher", "jira_vote_issue", "jira_create_issue_link",
-			"jira_create_component":
-			if def.Annotations.ReadOnlyHint || def.Annotations.DestructiveHint == nil || *def.Annotations.DestructiveHint {
-				t.Fatalf("%s should be additive write", def.Name)
-			}
-		}
-	}
-	// The full 30-tool roster: the existing 24 Jira tools plus exactly six Component tools.
-	for _, name := range []string{
+	wantNames := []string{
 		"jira_authenticate", "jira_get_issue", "jira_add_issue_comment", "jira_update_issue_fields", "jira_transition_issue",
 		"jira_create_issue", "jira_bulk_create_issues", "jira_delete_issue", "jira_assign_issue", "jira_search_issues",
 		"jira_list_issue_comments", "jira_update_issue_comment", "jira_delete_issue_comment", "jira_list_issue_transitions",
@@ -3334,12 +3309,104 @@ func TestJiraToolDefinitionsHaveSecurityAnnotations(t *testing.T) {
 		"jira_get_issue_watchers", "jira_add_issue_watcher", "jira_remove_issue_watcher", "jira_vote_issue", "jira_unvote_issue",
 		"jira_create_issue_link", "jira_create_component", "jira_get_component", "jira_update_component", "jira_delete_component",
 		"jira_get_component_issue_count", "jira_list_project_components",
-	} {
-		if !seen[name] {
-			t.Fatalf("missing tool %s", name)
+	}
+	defs := Definitions()
+	if len(defs) != len(wantNames) {
+		t.Fatalf("defined tools=%d, want %d", len(defs), len(wantNames))
+	}
+	for i, def := range defs {
+		if def.Name != wantNames[i] {
+			t.Fatalf("definition %d=%q, want %q", i, def.Name, wantNames[i])
 		}
 	}
-	if len(defs) != 30 {
-		t.Fatalf("expected exactly 30 tool definitions, got %d", len(defs))
+
+	client := newMCPJiraTestClient(t, newTestService("http://jira.test", http.DefaultClient))
+	list, err := client.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatalf("list tools: %v", err)
+	}
+	if len(list.Tools) != len(wantNames) {
+		t.Fatalf("registered tools=%d, want %d", len(list.Tools), len(wantNames))
+	}
+	registered := map[string]*mcp.Tool{}
+	gotNames := make([]string, 0, len(list.Tools))
+	wantSchema := requireSchemaMap(t, result.MustOutputSchema())
+	for _, tool := range list.Tools {
+		gotNames = append(gotNames, tool.Name)
+		if _, duplicate := registered[tool.Name]; duplicate {
+			t.Fatalf("duplicate registered tool %q", tool.Name)
+		}
+		registered[tool.Name] = tool
+		if tool.OutputSchema == nil {
+			t.Fatalf("%s missing output schema", tool.Name)
+		}
+		if gotSchema := requireSchemaMap(t, tool.OutputSchema); !reflect.DeepEqual(gotSchema, wantSchema) {
+			t.Fatalf("%s output schema=%#v, want canonical result.Envelope schema=%#v", tool.Name, gotSchema, wantSchema)
+		}
+	}
+	sort.Strings(gotNames)
+	wantRegisteredNames := append([]string(nil), wantNames...)
+	sort.Strings(wantRegisteredNames)
+	if !reflect.DeepEqual(gotNames, wantRegisteredNames) {
+		t.Fatalf("registered tool names\n got: %v\nwant: %v", gotNames, wantRegisteredNames)
+	}
+
+	boolPtr := func(value bool) *bool { return &value }
+	type annotationExpectation struct {
+		readOnly    bool
+		destructive *bool
+		idempotent  bool
+	}
+	wantAnnotations := map[string]annotationExpectation{
+		"jira_authenticate":              {},
+		"jira_get_issue":                 {readOnly: true},
+		"jira_add_issue_comment":         {destructive: boolPtr(false)},
+		"jira_update_issue_fields":       {destructive: boolPtr(true)},
+		"jira_transition_issue":          {destructive: boolPtr(true)},
+		"jira_create_issue":              {destructive: boolPtr(false)},
+		"jira_bulk_create_issues":        {destructive: boolPtr(false)},
+		"jira_delete_issue":              {destructive: boolPtr(true)},
+		"jira_assign_issue":              {destructive: boolPtr(true)},
+		"jira_search_issues":             {readOnly: true},
+		"jira_list_issue_comments":       {readOnly: true},
+		"jira_update_issue_comment":      {destructive: boolPtr(true)},
+		"jira_delete_issue_comment":      {destructive: boolPtr(true)},
+		"jira_list_issue_transitions":    {readOnly: true},
+		"jira_add_issue_attachment":      {destructive: boolPtr(false)},
+		"jira_delete_issue_attachment":   {destructive: boolPtr(true)},
+		"jira_list_issue_worklogs":       {readOnly: true},
+		"jira_add_issue_worklog":         {destructive: boolPtr(false)},
+		"jira_get_issue_watchers":        {readOnly: true},
+		"jira_add_issue_watcher":         {destructive: boolPtr(false)},
+		"jira_remove_issue_watcher":      {destructive: boolPtr(true)},
+		"jira_vote_issue":                {destructive: boolPtr(false)},
+		"jira_unvote_issue":              {destructive: boolPtr(true)},
+		"jira_create_issue_link":         {destructive: boolPtr(false)},
+		"jira_create_component":          {destructive: boolPtr(false)},
+		"jira_get_component":             {readOnly: true, destructive: boolPtr(false), idempotent: true},
+		"jira_update_component":          {destructive: boolPtr(true), idempotent: true},
+		"jira_delete_component":          {destructive: boolPtr(true), idempotent: true},
+		"jira_get_component_issue_count": {readOnly: true, destructive: boolPtr(false), idempotent: true},
+		"jira_list_project_components":   {readOnly: true, destructive: boolPtr(false), idempotent: true},
+	}
+	if len(wantAnnotations) != len(wantNames) {
+		t.Fatalf("annotation expectations=%d, want %d", len(wantAnnotations), len(wantNames))
+	}
+	for name, want := range wantAnnotations {
+		tool := registered[name]
+		if tool == nil {
+			t.Fatalf("missing registered annotation for %q", name)
+		}
+		got := tool.Annotations
+		if got == nil || got.OpenWorldHint == nil || !*got.OpenWorldHint {
+			t.Fatalf("%s missing open-world annotation", name)
+		}
+		if got.ReadOnlyHint != want.readOnly || got.IdempotentHint != want.idempotent {
+			t.Fatalf("%s annotations=%+v, want readOnly=%t idempotent=%t", name, got, want.readOnly, want.idempotent)
+		}
+		if (got.DestructiveHint == nil) != (want.destructive == nil) ||
+			got.DestructiveHint != nil && *got.DestructiveHint != *want.destructive {
+			t.Fatalf("%s destructive annotation=%v, want %v", name, got.DestructiveHint, want.destructive)
+		}
 	}
 }

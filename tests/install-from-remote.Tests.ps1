@@ -9,7 +9,8 @@ $TmpRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("atlassian-mcp-ps-instal
 
 # The installer writes Windows User env vars, so snapshot and restore the managed keys.
 $PersistedEnvKeys = @(
-    'ATLASSIAN_TLS_VERIFY', 'JIRA_BASE_URL', 'JIRA_CA_FILE', 'JIRA_USERNAME', 'JIRA_PASSWORD',
+    'ATLASSIAN_TLS_VERIFY', 'JIRA_BASE_URL', 'JIRA_CA_FILE', 'JIRA_API_VERSION', 'JIRA_ACCESS_TOKEN', 'JIRA_PAT',
+    'JIRA_USERNAME', 'JIRA_PASSWORD',
     'CONFLUENCE_BASE_URL', 'CONFLUENCE_CA_FILE', 'CONFLUENCE_USERNAME', 'CONFLUENCE_PASSWORD',
     'BITBUCKET_BASE_URL', 'BITBUCKET_PROJECT_KEY', 'BITBUCKET_USER_SLUG',
     'BITBUCKET_CA_FILE', 'BITBUCKET_BEARER_TOKEN'
@@ -200,6 +201,17 @@ function Invoke-InstallerCase($Name, [string[]]$Arguments, [hashtable]$ExtraEnv 
 `$InstallerCommand = "& '`$InstallerPath' $($commandParts -join ' ')"
 "@
         $runnerBody = @'
+Add-Type -TypeDefinition @"
+using System;
+namespace AtlassianMcpInstaller {
+    public static class NativeMethods {
+        public static IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, UIntPtr wParam, string lParam, uint flags, uint timeout, out UIntPtr result) {
+            result = UIntPtr.Zero;
+            return IntPtr.Zero;
+        }
+    }
+}
+"@
 function Invoke-WebRequest {
     param([string]$Uri, [string]$OutFile, [switch]$UseBasicParsing, [int]$TimeoutSec)
     Add-Content -LiteralPath $env:FAKE_LOG -Value "web timeout=$TimeoutSec $Uri"
@@ -319,7 +331,115 @@ function Test-BinaryOverrideKeepsConfigBehaviorAndSkipsDownload {
     Assert-Contains $codex 'BITBUCKET_BEARER_TOKEN = "super-secret-token"'
     Assert-Contains $codex 'JIRA_PASSWORD = "super-secret-password"'
     Assert-Contains $codex 'CONFLUENCE_PASSWORD = "super-secret-confluence-password"'
+    Assert-Contains $codex 'JIRA_API_VERSION = "legacy"'
     Assert-NotContains $claude 'super-secret-token'
+}
+
+function Test-JiraVersionAndAccessTokenPersistedConfig {
+    [Environment]::SetEnvironmentVariable('JIRA_USERNAME', $null, 'User')
+    [Environment]::SetEnvironmentVariable('JIRA_PASSWORD', $null, 'User')
+    [Environment]::SetEnvironmentVariable('JIRA_PAT', 'fixture-stale-jira-pat', 'User')
+    $result = Invoke-InstallerSuccess 'jira-10-7-persisted' @(
+        '-Binary', (Join-Path $RepoRoot 'go.mod'),
+        '-Agents', 'Codex',
+        '-EnableJira',
+        '-JiraBaseUrl', 'https://jira.internal.example.com/jira',
+        '-JiraApiVersion', '10.7',
+        '-JiraAccessTokenEnv', 'JIRA_ACCESS_TOKEN_FIXTURE'
+    ) @{ JIRA_ACCESS_TOKEN_FIXTURE = 'fixture-jira-access-token' }
+
+    if ([Environment]::GetEnvironmentVariable('JIRA_API_VERSION', 'User') -ne '10.7') {
+        Fail 'JIRA_API_VERSION was not persisted as 10.7'
+    }
+    if ([Environment]::GetEnvironmentVariable('JIRA_ACCESS_TOKEN', 'User') -ne 'fixture-jira-access-token') {
+        Fail 'selected Jira access token was not persisted as JIRA_ACCESS_TOKEN'
+    }
+    foreach ($key in @('JIRA_USERNAME', 'JIRA_PASSWORD')) {
+        if (-not [string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable($key, 'User'))) {
+            Fail "$key was persisted for Jira 10.7"
+        }
+    }
+    if (-not [string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable('JIRA_PAT', 'User'))) {
+        Fail 'JIRA_PAT was not cleared for Jira 10.7'
+    }
+
+    $codex = Join-Path $result.CaseDir 'project\.codex\config.toml'
+    Assert-Contains $codex 'JIRA_API_VERSION = "10.7"'
+    Assert-Contains $codex 'JIRA_ACCESS_TOKEN = "fixture-jira-access-token"'
+    Assert-NotContains $codex 'JIRA_USERNAME'
+    Assert-NotContains $codex 'JIRA_PASSWORD'
+    Assert-NotContains $codex 'JIRA_PAT'
+}
+
+function Test-JiraVersionAndAccessTokenValidation {
+    $invalid = Invoke-InstallerCase 'jira-invalid-version' @(
+        '-Binary', (Join-Path $RepoRoot 'go.mod'),
+        '-Agents', 'None',
+        '-EnableJira',
+        '-JiraBaseUrl', 'https://jira.internal.example.com/jira',
+        '-JiraApiVersion', '10.8'
+    )
+    if ($invalid.ExitCode -eq 0 -or $invalid.Output -notmatch 'JiraApiVersion|legacy.*10\.7') {
+        Fail "invalid Jira API version was not rejected: $($invalid.Output)"
+    }
+
+    [Environment]::SetEnvironmentVariable('JIRA_ACCESS_TOKEN_MISSING', $null, 'User')
+    $missing = Invoke-InstallerCase 'jira-missing-access-token' @(
+        '-Binary', (Join-Path $RepoRoot 'go.mod'),
+        '-Agents', 'None',
+        '-EnableJira',
+        '-JiraBaseUrl', 'https://jira.internal.example.com/jira',
+        '-JiraApiVersion', '10.7',
+        '-JiraAccessTokenEnv', 'JIRA_ACCESS_TOKEN_MISSING'
+    )
+    if ($missing.ExitCode -eq 0 -or $missing.Output -notmatch 'JIRA_ACCESS_TOKEN_MISSING') {
+        Fail "missing Jira access token was not rejected: $($missing.Output)"
+    }
+
+    $legacyUsername = Invoke-InstallerCase 'jira-10-7-legacy-username' @(
+        '-Binary', (Join-Path $RepoRoot 'go.mod'),
+        '-Agents', 'None',
+        '-EnableJira',
+        '-JiraBaseUrl', 'https://jira.internal.example.com/jira',
+        '-JiraApiVersion', '10.7',
+        '-JiraAccessTokenEnv', 'JIRA_ACCESS_TOKEN_FIXTURE',
+        '-JiraUsername', 'jira-svc',
+        '-JiraPasswordEnv', 'JIRA_PASSWORD_FIXTURE'
+    ) @{ JIRA_ACCESS_TOKEN_FIXTURE = 'fixture-jira-access-token'; JIRA_PASSWORD_FIXTURE = 'fixture-jira-password' }
+    if ($legacyUsername.ExitCode -eq 0 -or $legacyUsername.Output -notmatch 'JiraUsername') {
+        Fail "legacy Jira username was accepted for 10.7: $($legacyUsername.Output)"
+    }
+}
+
+function Test-JiraAccessTokenWhitespaceIsRejected {
+    $cases = @(
+        @{ Name = 'jira-whitespace-token'; DryRun = $false },
+        @{ Name = 'jira-whitespace-token-dry-run'; DryRun = $true }
+    )
+    if ($env:TEST_DRY_RUN_ONLY -eq '1') {
+        $cases = @($cases | Where-Object { $_.DryRun })
+    }
+    $failures = @()
+    foreach ($case in $cases) {
+        $arguments = @(
+            '-Binary', (Join-Path $RepoRoot 'go.mod'),
+            '-Agents', 'None',
+            '-EnableJira',
+            '-JiraBaseUrl', 'https://jira.internal.example.com/jira',
+            '-JiraApiVersion', '10.7',
+            '-JiraAccessTokenEnv', 'JIRA_ACCESS_TOKEN_WHITESPACE'
+        )
+        if ($case.DryRun) { $arguments += '-DryRun' }
+        $result = Invoke-InstallerCase $case.Name $arguments @{ JIRA_ACCESS_TOKEN_WHITESPACE = '   ' }
+        if ($result.ExitCode -eq 0) {
+            $failures += "$($case.Name) accepted a whitespace-only token"
+        } elseif ($result.Output -notmatch 'JIRA_ACCESS_TOKEN_WHITESPACE') {
+            $failures += "$($case.Name) failed without naming the selected token environment variable"
+        }
+    }
+    if ($failures.Count -gt 0) {
+        Fail ($failures -join '; ')
+    }
 }
 
 function Test-ServiceBaseUrlsRejectEmbeddedCredentials {
@@ -1145,6 +1265,9 @@ try {
         'Test-ReleaseTagPinsExactAsset',
         'Test-ChecksumMismatchFailsWithoutReplacingDestination',
         'Test-BinaryOverrideKeepsConfigBehaviorAndSkipsDownload',
+        'Test-JiraVersionAndAccessTokenPersistedConfig',
+        'Test-JiraVersionAndAccessTokenValidation',
+        'Test-JiraAccessTokenWhitespaceIsRejected',
         'Test-ServiceBaseUrlsRejectEmbeddedCredentials',
         'Test-ModuleAndCredentialValidation',
         'Test-ConfluencePersistedEnvClearsWhenDisabledOrCredentialsOmitted',

@@ -31,6 +31,13 @@ signals, and application behavior remain authoritative. Harness adds navigation
 and working-memory structure around that truth; it does not install upstream
 `repository-harness` product documents over it.
 
+## Atlassian MCP Module Docs
+
+- [Tool catalog](tools/catalog.md): registered Jira, Confluence, and Bitbucket tool names.
+- [Jira operator notes](tools/jira.md): legacy versus Jira Data Center 10.7 startup configuration, authentication behavior, exact current roster, deferred names, and UAT limitation.
+- [Jira 10.7 tool matrix](specs/jira-10.7-tool-matrix.md): source-to-tool mapping, exact 36 registered names, and 23 deferred unregistered names.
+- [ADR-0007](decisions/0007-jira-version-and-pat.md): accepted Jira API-version selection and access-token authentication decision.
+
 ## Source-Repository Indexes
 
 The following material is deliberately outside the default installation:

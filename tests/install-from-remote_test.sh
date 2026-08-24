@@ -158,7 +158,29 @@ run_installer() {
     cp "$JQ_BIN" "$fake_bin/jq"
     chmod +x "$fake_bin/jq"
   fi
+  local -a installer_args=(
+    --install-dir "$case_dir/install"
+    --project-dir "$case_dir/project"
+    --scope project
+  )
+  [[ "${RUN_INSTALLER_INTERACTIVE:-no}" == yes ]] || installer_args+=(--non-interactive)
   FAKE_LOG="$case_dir/commands.log" \
+  FAKE_RELEASE_DIR="$release_dir" \
+  HOME="$case_dir/home" \
+  PATH="$fake_bin:/usr/bin:/bin" \
+    bash "$INSTALLER" "${installer_args[@]}" "$@"
+}
+
+run_installer_expect_failure() {
+  local name="$1"
+  shift
+  local case_dir="$TMP_ROOT/$name"
+  local fake_bin="$case_dir/bin"
+  local release_dir="$case_dir/release"
+  mkdir -p "$case_dir/home" "$case_dir/install" "$case_dir/project"
+  make_fakes "$fake_bin"
+  make_release_fixture "$release_dir"
+  if FAKE_LOG="$case_dir/commands.log" \
   FAKE_RELEASE_DIR="$release_dir" \
   HOME="$case_dir/home" \
   PATH="$fake_bin:/usr/bin:/bin" \
@@ -167,7 +189,9 @@ run_installer() {
       --project-dir "$case_dir/project" \
       --scope project \
       --non-interactive \
-      "$@"
+      "$@" >"$case_dir/output" 2>&1; then
+    fail "$name unexpectedly succeeded"
+  fi
 }
 
 test_default_release_download_verifies_and_installs_without_source_build() {
@@ -264,6 +288,161 @@ test_binary_override_keeps_config_behavior_and_skips_download() {
   assert_contains "$dir/project/.codex/config.toml" 'CONFLUENCE_PASSWORD = "super-secret-confluence-password"'
   assert_not_contains "$dir/install/atlassian-mcp-run" "super-secret-token"
   assert_not_contains "$dir/project/.mcp.json" "super-secret-token"
+  assert_contains "$dir/install/atlassian-mcp-run" "export JIRA_API_VERSION='legacy'"
+  assert_contains "$dir/project/.codex/config.toml" 'JIRA_API_VERSION = "legacy"'
+}
+
+test_jira_version_and_access_token_config() {
+  local old_default_access_token="${JIRA_ACCESS_TOKEN-}"
+  export JIRA_ACCESS_TOKEN='fixture-jira-access-token'
+  export JIRA_ACCESS_TOKEN_FIXTURE='fixture-jira-access-token'
+
+  run_installer jira-10-7-claude \
+    --binary "$REPO_ROOT/go.mod" \
+    --agents claude \
+    --enable-jira \
+    --jira-base-url https://jira.internal.example.com/jira \
+    --jira-api-version 10.7
+  local claude_dir="$TMP_ROOT/jira-10-7-claude"
+  assert_contains "$claude_dir/install/atlassian-mcp-run" "export JIRA_API_VERSION='10.7'"
+  assert_contains "$claude_dir/install/atlassian-mcp-run" 'unset JIRA_BASE_URL JIRA_CA_FILE JIRA_API_VERSION JIRA_ACCESS_TOKEN JIRA_PAT JIRA_USERNAME JIRA_PASSWORD'
+  assert_contains "$claude_dir/install/atlassian-mcp-run" 'jira_access_token_value="${JIRA_ACCESS_TOKEN:-}"'
+  assert_contains "$claude_dir/install/atlassian-mcp-run" 'export JIRA_ACCESS_TOKEN="$jira_access_token_value"'
+  assert_not_contains "$claude_dir/install/atlassian-mcp-run" 'export JIRA_USERNAME='
+  assert_not_contains "$claude_dir/install/atlassian-mcp-run" 'export JIRA_PASSWORD='
+  assert_contains "$claude_dir/project/.mcp.json" 'atlassian-mcp-run'
+
+  run_installer jira-10-7-codex \
+    --binary "$REPO_ROOT/go.mod" \
+    --agents codex \
+    --enable-jira \
+    --jira-base-url https://jira.internal.example.com/jira \
+    --jira-api-version 10.7 \
+    --jira-access-token-env JIRA_ACCESS_TOKEN_FIXTURE
+  local codex_config="$TMP_ROOT/jira-10-7-codex/project/.codex/config.toml"
+  assert_contains "$codex_config" 'JIRA_API_VERSION = "10.7"'
+  assert_contains "$codex_config" 'JIRA_ACCESS_TOKEN = "fixture-jira-access-token"'
+  assert_not_contains "$codex_config" 'JIRA_USERNAME'
+  assert_not_contains "$codex_config" 'JIRA_PASSWORD'
+
+  if [[ -n "$old_default_access_token" ]]; then
+    export JIRA_ACCESS_TOKEN="$old_default_access_token"
+  else
+    unset JIRA_ACCESS_TOKEN
+  fi
+  unset JIRA_ACCESS_TOKEN_FIXTURE
+}
+
+test_jira_version_and_access_token_validation() {
+  run_installer_expect_failure jira-invalid-version \
+    --binary "$REPO_ROOT/go.mod" \
+    --agents none \
+    --enable-jira \
+    --jira-base-url https://jira.internal.example.com/jira \
+    --jira-api-version 10.8
+  assert_contains "$TMP_ROOT/jira-invalid-version/output" '--jira-api-version must be legacy or 10.7'
+
+  unset JIRA_ACCESS_TOKEN_MISSING || true
+  run_installer_expect_failure jira-missing-access-token \
+    --binary "$REPO_ROOT/go.mod" \
+    --agents none \
+    --enable-jira \
+    --jira-base-url https://jira.internal.example.com/jira \
+    --jira-api-version 10.7 \
+    --jira-access-token-env JIRA_ACCESS_TOKEN_MISSING
+  assert_contains "$TMP_ROOT/jira-missing-access-token/output" 'JIRA_ACCESS_TOKEN_MISSING'
+
+  export JIRA_ACCESS_TOKEN_FIXTURE='fixture-jira-access-token'
+  export JIRA_PASSWORD_FIXTURE='fixture-jira-password'
+  run_installer_expect_failure jira-10-7-legacy-username \
+    --binary "$REPO_ROOT/go.mod" \
+    --agents none \
+    --enable-jira \
+    --jira-base-url https://jira.internal.example.com/jira \
+    --jira-api-version 10.7 \
+    --jira-access-token-env JIRA_ACCESS_TOKEN_FIXTURE \
+    --jira-username jira-svc \
+    --jira-password-env JIRA_PASSWORD_FIXTURE
+  assert_contains "$TMP_ROOT/jira-10-7-legacy-username/output" '--jira-username'
+  unset JIRA_ACCESS_TOKEN_FIXTURE JIRA_PASSWORD_FIXTURE
+}
+
+test_jira_access_token_rejects_whitespace_in_install_and_dry_run() {
+  local token_env=JIRA_ACCESS_TOKEN_WHITESPACE
+  local failures=0
+  export "$token_env=   "
+
+  for case_name in jira-whitespace-token jira-whitespace-token-dry-run; do
+    local -a args=(
+      --binary "$REPO_ROOT/go.mod"
+      --agents none
+      --enable-jira
+      --jira-base-url https://jira.internal.example.com/jira
+      --jira-api-version 10.7
+      --jira-access-token-env "$token_env"
+    )
+    [[ "$case_name" == *dry-run ]] && args+=(--dry-run)
+    mkdir -p "$TMP_ROOT/$case_name"
+    if RUN_INSTALLER_INTERACTIVE=no run_installer "$case_name" "${args[@]}" >"$TMP_ROOT/$case_name/output" 2>&1; then
+      echo "expected whitespace-only Jira access token to be rejected: $case_name" >&2
+      failures=$((failures + 1))
+    else
+      assert_contains "$TMP_ROOT/$case_name/output" "$token_env is required"
+    fi
+  done
+
+  unset "$token_env"
+  (( failures == 0 )) || fail "whitespace-only Jira access token was accepted in $failures case(s)"
+}
+
+test_jira_interactive_10_7_defers_access_token_resolution_for_claude() {
+  local token_env=JIRA_ACCESS_TOKEN_INTERACTIVE
+  local failures=0
+  unset "$token_env" || true
+
+  local codex_case=jira-noninteractive-codex-no-token
+  local -a codex_args=(
+    --binary "$REPO_ROOT/go.mod"
+    --agents codex
+    --enable-jira
+    --jira-base-url https://jira.internal.example.com/jira
+    --jira-api-version 10.7
+    --jira-access-token-env "$token_env"
+  )
+  mkdir -p "$TMP_ROOT/$codex_case"
+  if RUN_INSTALLER_INTERACTIVE=no run_installer "$codex_case" "${codex_args[@]}" >"$TMP_ROOT/$codex_case/output" 2>&1; then
+    echo "non-interactive Codex install unexpectedly accepted a missing access token" >&2
+    failures=$((failures + 1))
+  else
+    assert_contains "$TMP_ROOT/$codex_case/output" "$token_env is required"
+  fi
+
+  for case_name in jira-interactive-no-token jira-interactive-no-token-dry-run; do
+    local -a args=(
+      --binary "$REPO_ROOT/go.mod"
+      --agents claude
+      --enable-jira
+      --jira-base-url https://jira.internal.example.com/jira
+      --jira-api-version 10.7
+      --jira-access-token-env "$token_env"
+    )
+    [[ "$case_name" == *dry-run ]] && args+=(--dry-run)
+    mkdir -p "$TMP_ROOT/$case_name"
+    if RUN_INSTALLER_INTERACTIVE=yes run_installer "$case_name" "${args[@]}" >"$TMP_ROOT/$case_name/output" 2>&1; then
+      if [[ "$case_name" != *dry-run ]]; then
+        local wrapper="$TMP_ROOT/$case_name/install/atlassian-mcp-run"
+        assert_contains "$wrapper" "jira_access_token_value=\"\${${token_env}:-}\""
+        assert_contains "$wrapper" "JIRA access token environment variable $token_env is not set"
+      else
+        [[ ! -e "$TMP_ROOT/$case_name/install/atlassian-mcp" ]] || fail "interactive dry-run installed a binary"
+      fi
+    else
+      echo "interactive non-Codex 10.7 install unexpectedly required an access token: $case_name" >&2
+      failures=$((failures + 1))
+    fi
+  done
+
+  (( failures == 0 )) || fail "interactive non-Codex Jira 10.7 validation failed in $failures case(s)"
 }
 
 test_service_base_urls_reject_embedded_credentials() {
@@ -1273,6 +1452,10 @@ for test_name in \
   test_checksum_mismatch_fails_without_replacing_destination \
   test_unsupported_platform_errors_before_download \
   test_binary_override_keeps_config_behavior_and_skips_download \
+  test_jira_version_and_access_token_config \
+  test_jira_version_and_access_token_validation \
+  test_jira_access_token_rejects_whitespace_in_install_and_dry_run \
+  test_jira_interactive_10_7_defers_access_token_resolution_for_claude \
   test_service_base_urls_reject_embedded_credentials \
   test_non_interactive_bitbucket_requires_token_env_value \
   test_jira_and_confluence_username_require_module_and_password_env \
@@ -1300,6 +1483,9 @@ for test_name in \
   test_jq_required_only_for_cursor_or_kiro \
   test_final_paths_and_readme_bootstrap_contract
 do
+  if [[ -n "${TEST_FILTER:-}" && "$test_name" != "$TEST_FILTER" ]]; then
+    continue
+  fi
   "$test_name"
   echo "ok $test_name"
 done

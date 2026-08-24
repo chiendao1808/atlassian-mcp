@@ -1,8 +1,14 @@
 # Tool Catalog
 
-This catalog lists the tools currently registered by `atlassian-mcp`. Jira and Confluence tools require their authenticate tool first unless startup environment authentication succeeds; Bitbucket tools use the configured Bitbucket bearer token.
+This catalog lists the tools currently registered by `atlassian-mcp`. Jira registers exactly one mutually exclusive roster per process: legacy Jira when `JIRA_API_VERSION` is unset or `legacy`, or Jira Data Center 10.7 when `JIRA_API_VERSION=10.7`. Confluence tools require their authenticate tool first unless startup environment authentication succeeds; Bitbucket tools use the configured Bitbucket bearer token.
 
 ## Jira
+
+Jira tool names remain canonical and unversioned in both modes. See [docs/tools/jira.md](jira.md) for operator configuration and [docs/specs/jira-10.7-tool-matrix.md](../specs/jira-10.7-tool-matrix.md) for the 10.7 source matrix.
+
+### Legacy Jira Server Roster
+
+Registered when `JIRA_API_VERSION` is unset or `legacy`. This roster has exactly 30 tools.
 
 | Tool | Function |
 | --- | --- |
@@ -36,6 +42,51 @@ This catalog lists the tools currently registered by `atlassian-mcp`. Jira and C
 | `jira_delete_component` | Delete one Jira Component, optionally moving affected issues. |
 | `jira_get_component_issue_count` | Read Jira's related issue count for one Component. |
 | `jira_list_project_components` | List Components for one Jira project ID or key. |
+
+### Jira Data Center 10.7 First-Release Roster
+
+Registered when `JIRA_API_VERSION=10.7` and `JIRA_ACCESS_TOKEN` is configured. This first-release roster has exactly 36 tools; `jira_authenticate` takes empty input and revalidates the configured token.
+
+| Tool | Function |
+| --- | --- |
+| `jira_authenticate` | Revalidate the configured Jira 10.7 access token with `GET /myself`. |
+| `jira_get_issue` | Read one Jira issue. |
+| `jira_create_issue` | Create one Jira issue. |
+| `jira_bulk_create_issues` | Create multiple Jira issues and return per-row results. |
+| `jira_update_issue_fields` | Update Jira issue fields using native Jira `fields`/`update` JSON. |
+| `jira_delete_issue` | Delete one Jira issue. |
+| `jira_assign_issue` | Assign or unassign one Jira issue. |
+| `jira_archive_issue` | Archive one Jira issue. |
+| `jira_restore_issue` | Restore one archived Jira issue. |
+| `jira_get_issue_editmeta` | Read edit metadata for one Jira issue. |
+| `jira_get_create_issue_types` | Read issue types available for create in one project. |
+| `jira_get_create_fields` | Read create fields for one project issue type. |
+| `jira_list_issue_transitions` | List available workflow transitions for one Jira issue. |
+| `jira_transition_issue` | Perform one workflow transition. |
+| `jira_search_issues` | Search Jira issues by JQL using POST `/search`. |
+| `jira_list_issue_comments` | List comments for one Jira issue. |
+| `jira_add_issue_comment` | Add one Jira issue comment. |
+| `jira_get_issue_comment` | Read one Jira issue comment. |
+| `jira_update_issue_comment` | Update one Jira issue comment. |
+| `jira_delete_issue_comment` | Delete one Jira issue comment. |
+| `jira_get_attachment_capabilities` | Read Jira attachment enabled/upload-limit metadata. |
+| `jira_add_issue_attachment` | Upload one base64-encoded attachment to a Jira issue. |
+| `jira_get_attachment` | Read one Jira attachment metadata record. |
+| `jira_delete_issue_attachment` | Delete one Jira attachment by attachment ID. |
+| `jira_get_fields` | Read Jira field metadata. |
+| `jira_create_custom_field` | Create one Jira custom field. |
+| `jira_get_issue_types` | Read Jira issue type metadata. |
+| `jira_get_priorities` | Read Jira priority metadata. |
+| `jira_get_statuses` | Read Jira status metadata. |
+| `jira_get_resolutions` | Read Jira resolution metadata. |
+| `jira_get_current_user` | Read the access-token-authenticated Jira user. |
+| `jira_get_user` | Read one Jira user by username or key. |
+| `jira_search_users` | Search Jira users. |
+| `jira_pick_users` | Read Jira user-picker matches. |
+| `jira_find_assignable_users` | Find users assignable in one issue or project context. |
+| `jira_get_workflows` | Read Jira workflow metadata. |
+
+The original Jira 10.7 contract provenance has 59 canonical names. The remaining 23 names are deferred and unregistered in this first release: `jira_list_issue_worklogs`, `jira_add_issue_worklog`, `jira_get_issue_worklog`, `jira_update_issue_worklog`, `jira_delete_issue_worklog`, `jira_get_issue_watchers`, `jira_add_issue_watcher`, `jira_remove_issue_watcher`, `jira_get_issue_votes`, `jira_vote_issue`, `jira_unvote_issue`, `jira_list_projects`, `jira_get_project`, `jira_list_project_components`, `jira_list_project_versions`, `jira_get_project_statuses`, `jira_get_project_roles`, `jira_get_project_role`, `jira_add_project_role_actors`, `jira_remove_project_role_actor`, `jira_create_project`, `jira_update_project`, and `jira_delete_project`.
 
 ## Confluence
 

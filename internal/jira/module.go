@@ -11,22 +11,27 @@ import (
 	"github.com/chiendao1808/atlassian-mcp/internal/config"
 	"github.com/chiendao1808/atlassian-mcp/internal/jira/client"
 	"github.com/chiendao1808/atlassian-mcp/internal/jira/tools"
+	"github.com/chiendao1808/atlassian-mcp/internal/jira/v10_7"
 	"github.com/chiendao1808/atlassian-mcp/internal/transport"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// Module wires Jira static configuration to exactly one Jira tool implementation.
 type Module struct {
-	getenv func(string) string
-	cfg    Config
-	svc    *tools.Service
+	getenv    func(string) string
+	legacySvc *tools.Service
+	v10Svc    *v10_7.Service
 }
 
+// NewModule returns a Jira module that reads process environment through getenv.
 func NewModule(getenv func(string) string) *Module {
 	return &Module{getenv: getenv}
 }
 
+// Name returns the registry key for Jira status and warnings.
 func (m *Module) Name() string { return "jira" }
 
+// ValidateStaticConfig enables one Jira implementation after static configuration is valid.
 func (m *Module) ValidateStaticConfig(shared config.Shared) error {
 	cfg, requested, err := LoadConfig(m.getenv, shared)
 	if err != nil {
@@ -39,32 +44,50 @@ func (m *Module) ValidateStaticConfig(shared config.Shared) error {
 	if err != nil {
 		return err
 	}
-	m.cfg = cfg
-	m.svc = tools.NewService(client.New(cfg.BaseURL.String(), hc, shared.MaxResponseBytes), auth.NewSessionStore(), m.getenv)
+	m.legacySvc = nil
+	m.v10Svc = nil
+	switch cfg.APIVersion {
+	case APIVersionLegacy:
+		m.legacySvc = tools.NewService(client.New(cfg.BaseURL.String(), hc, shared.MaxResponseBytes), auth.NewSessionStore(), m.getenv)
+	case APIVersion10_7:
+		m.v10Svc = v10_7.NewService(client.New(cfg.BaseURL.String(), hc, shared.MaxResponseBytes).WithAuthenticator(client.NewBearerAuthenticator(cfg.accessToken)), cfg.attachmentMaxBytes)
+	}
 	return nil
 }
 
+// RegisterTools registers the Jira tool roster for the selected API version.
 func (m *Module) RegisterTools(server *mcp.Server) {
-	if m.svc != nil {
-		m.svc.Register(server)
+	if m.legacySvc != nil {
+		m.legacySvc.Register(server)
+		return
+	}
+	if m.v10Svc != nil {
+		m.v10Svc.Register(server)
 	}
 }
 
-// AutoAuthenticate calls jira_authenticate's own logic once at startup when JIRA_USERNAME
-// and JIRA_PASSWORD are both already set, so operators who set them do not need an explicit
-// jira_authenticate call. It only attempts this when both are present -- an operator who set
-// neither sees no extra network call and no log line, matching Section 3.2's startup rule
-// (registration itself never depends on this). Failure is a warning on stderr, not fatal:
-// tools stay registered and simply keep returning JIRA_NOT_AUTHENTICATED, exactly as if
-// jira_authenticate had never been called (ADR-0005).
+// AutoAuthenticate starts Jira auth without blocking tool registration. Legacy Jira
+// only attempts username/password session auth when both JIRA_USERNAME and
+// JIRA_PASSWORD are configured; Jira 10.7 always revalidates the configured
+// JIRA_ACCESS_TOKEN against /myself. Failures only warn on stderr: legacy tools remain
+// unauthenticated, while Jira 10.7's stateless Bearer tools remain available.
 func (m *Module) AutoAuthenticate(ctx context.Context, stderr io.Writer) {
-	if m.svc == nil {
+	if m.v10Svc != nil {
+		result := m.v10Svc.Authenticate(ctx, v10_7.AuthenticateInput{})
+		if !result.Success {
+			fmt.Fprintln(stderr, "jira: automatic authentication using JIRA_ACCESS_TOKEN failed")
+		}
 		return
 	}
+
+	if m.legacySvc == nil {
+		return
+	}
+
 	if strings.TrimSpace(m.getenv("JIRA_USERNAME")) == "" || m.getenv("JIRA_PASSWORD") == "" {
 		return
 	}
-	result := m.svc.Authenticate(ctx, tools.AuthenticateInput{})
+	result := m.legacySvc.Authenticate(ctx, tools.AuthenticateInput{})
 	if !result.Success {
 		message := "unknown error"
 		if result.Error != nil {

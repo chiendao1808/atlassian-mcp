@@ -41,7 +41,7 @@ Cursor and Kiro keep the same project/workspace file for both `local` and
 
 ## Tools
 
-The current registered Jira, Confluence, and Bitbucket tools are listed in [docs/tools/catalog.md](docs/tools/catalog.md). Detailed module notes remain in [docs/tools/jira.md](docs/tools/jira.md), [docs/tools/confluence.md](docs/tools/confluence.md), and [docs/tools/bitbucket.md](docs/tools/bitbucket.md).
+The current registered Jira, Confluence, and Bitbucket tools are listed in [docs/tools/catalog.md](docs/tools/catalog.md). Jira has two mutually exclusive rosters: the legacy 30-tool Jira Server roster when `JIRA_API_VERSION` is unset or `legacy`, and the first Jira Data Center 10.7 release roster of exactly 36 unversioned canonical tool names when `JIRA_API_VERSION=10.7`. The original Jira 10.7 matrix remains larger; its deferred 23 names are unregistered in this release. Detailed module notes remain in [docs/tools/jira.md](docs/tools/jira.md), [docs/tools/confluence.md](docs/tools/confluence.md), and [docs/tools/bitbucket.md](docs/tools/bitbucket.md); the Jira 10.7 matrix is [docs/specs/jira-10.7-tool-matrix.md](docs/specs/jira-10.7-tool-matrix.md).
 
 ## Release Artifacts
 
@@ -62,9 +62,18 @@ Installers never accept secret values directly as command-line arguments. They r
 
 - `BITBUCKET_BEARER_TOKEN`, or the variable named by `--bitbucket-token-env` / `-BitbucketTokenEnv`.
 - `JIRA_PASSWORD`, or the variable named by `--jira-password-env` / `-JiraPasswordEnv` when a Jira username is configured.
+- `JIRA_ACCESS_TOKEN`, or the variable named by `--jira-access-token-env` / `-JiraAccessTokenEnv` when Jira 10.7 is selected.
 - `CONFLUENCE_PASSWORD`, or the variable named by `--confluence-password-env` / `-ConfluencePasswordEnv` when a Confluence username is configured.
 
-At least one module must be enabled with `--enable-jira`, `--enable-confluence`, or `--enable-bitbucket` (PowerShell: `-EnableJira`, `-EnableConfluence`, `-EnableBitbucket`). Jira and Confluence support explicit authenticate tools and environment fallback; Bitbucket reads its bearer token from runtime config.
+At least one module must be enabled with `--enable-jira`, `--enable-confluence`, or `--enable-bitbucket` (PowerShell: `-EnableJira`, `-EnableConfluence`, `-EnableBitbucket`). Legacy Jira and Confluence support explicit authenticate tools and environment fallback; Bitbucket reads its bearer token from runtime config.
+
+Jira startup mode is selected by installer flag or process environment:
+
+- Legacy Jira: set `JIRA_BASE_URL`; leave `JIRA_API_VERSION` unset or set it to `legacy`. Optional `JIRA_USERNAME`/`JIRA_PASSWORD` enable legacy startup authentication and legacy `jira_authenticate` fallback.
+- Jira Data Center 10.7 first release: set `JIRA_BASE_URL`, `JIRA_API_VERSION=10.7`, and `JIRA_ACCESS_TOKEN` in the MCP host process environment. `jira_authenticate` takes empty input in this mode and only revalidates the configured token with `GET /myself`. Tool names stay canonical and unversioned.
+- `JIRA_MAX_ATTACHMENT_BYTES` is optional in Jira 10.7 mode and defaults to `104857600` bytes (100 MiB) per decoded attachment upload.
+
+The Bash and PowerShell installer flags configure `JIRA_API_VERSION` as `legacy` by default. Legacy installs preserve optional `JIRA_USERNAME`/`JIRA_PASSWORD`; Jira 10.7 maps the variable named by `--jira-access-token-env` / `-JiraAccessTokenEnv` to `JIRA_ACCESS_TOKEN`. Bash requires that variable to resolve to a non-whitespace value only for non-interactive installs or whenever Codex is selected. Interactive non-Codex Bash installs can defer token resolution to the generated wrapper at runtime; dry-runs may omit the token because they validate arguments without writing a wrapper or agent config. PowerShell has no wrapper, so it resolves and persists a non-whitespace token at install time. Keep the token in a secret store or environment mechanism; do not put the token value in installer commands, URLs, logs, or documentation.
 
 Skip the Jira or Confluence password line entirely if you do not want the matching `*_authenticate` tool to have a credential fallback or automatic startup authentication. Omit `--jira-username`/`-JiraUsername` or `--confluence-username`/`-ConfluenceUsername` to leave that feature off for that module.
 
@@ -80,16 +89,18 @@ Set the indirection variables once for your user account so they survive new she
 # Persist for the user account: append to the shell profile loaded on login
 echo "export BITBUCKET_BEARER_TOKEN='<your-bitbucket-token>'" >> "$HOME/.bashrc"   # bash
 echo "export JIRA_PASSWORD='<your-jira-password>'" >> "$HOME/.bashrc"
+echo "export JIRA_ACCESS_TOKEN='<your-jira-10-7-access-token>'" >> "$HOME/.bashrc"
 echo "export CONFLUENCE_PASSWORD='<your-confluence-password>'" >> "$HOME/.bashrc"
 # echo "export BITBUCKET_BEARER_TOKEN='<your-bitbucket-token>'" >> "$HOME/.profile"  # sh/other login shells
 # echo "export JIRA_PASSWORD='<your-jira-password>'" >> "$HOME/.profile"
+# echo "export JIRA_ACCESS_TOKEN='<your-jira-10-7-access-token>'" >> "$HOME/.profile"
 # echo "export CONFLUENCE_PASSWORD='<your-confluence-password>'" >> "$HOME/.profile"
 
 # Load them into the current shell (or open a new terminal)
 source "$HOME/.bashrc"
 
 # Confirm they are visible to the process the installer will run in
-for name in BITBUCKET_BEARER_TOKEN JIRA_PASSWORD CONFLUENCE_PASSWORD; do
+for name in BITBUCKET_BEARER_TOKEN JIRA_PASSWORD JIRA_ACCESS_TOKEN CONFLUENCE_PASSWORD; do
   if [ -n "${!name:-}" ]; then
     printf '%s is set\n' "$name"
   else
@@ -98,7 +109,7 @@ for name in BITBUCKET_BEARER_TOKEN JIRA_PASSWORD CONFLUENCE_PASSWORD; do
 done
 ```
 
-Use custom variable names instead of the defaults above by passing `--bitbucket-token-env`, `--jira-password-env`, and/or `--confluence-password-env` with the matching name to `install-from-remote.sh`.
+Use custom variable names instead of the defaults above by passing `--bitbucket-token-env`, `--jira-password-env`, `--jira-access-token-env`, and/or `--confluence-password-env` with the matching name to `install-from-remote.sh`.
 
 Install the latest stable release. This is the standard, full-argument form — every
 supported flag is listed; `--release-tag`/`--binary` (mutually exclusive alternatives to
@@ -117,6 +128,7 @@ curl -fsSL "$INSTALLER_URL" |
     --enable-jira \
     --jira-base-url https://jira.internal.example.com/jira \
     --jira-ca-file /etc/ssl/certs/jira-internal-ca.pem \
+    --jira-api-version legacy \
     --jira-username svc-atlassian-mcp \
     --jira-password-env JIRA_PASSWORD \
     --enable-confluence \
@@ -131,6 +143,22 @@ curl -fsSL "$INSTALLER_URL" |
     --bitbucket-token-env BITBUCKET_BEARER_TOKEN \
     --bitbucket-ca-file /etc/ssl/certs/bitbucket-internal-ca.pem \
     --atlassian-tls-verify false \
+    --non-interactive
+```
+
+For Jira 10.7, use the access-token mode and omit legacy username/password flags:
+
+```bash
+curl -fsSL "$INSTALLER_URL" |
+  bash -s -- \
+    --install-dir "$HOME/.local/bin" \
+    --agents both \
+    --scope user \
+    --project-dir "$(pwd)" \
+    --enable-jira \
+    --jira-base-url https://jira.internal.example.com/jira \
+    --jira-api-version 10.7 \
+    --jira-access-token-env JIRA_ACCESS_TOKEN \
     --non-interactive
 ```
 
@@ -189,7 +217,9 @@ curl -fsSL "$INSTALLER_URL" |
 | `--enable-jira` | No (flag; at least one of `--enable-jira`/`--enable-confluence`/`--enable-bitbucket` is required) | — | disabled | Enables the Jira module and writes `JIRA_BASE_URL`/`JIRA_CA_FILE` into the wrapper (and, for Codex, into `config.toml`). |
 | `--jira-base-url` | Yes, if `--enable-jira` | `https://jira.internal.example.com/jira` | *(empty)* | Base URL of the Jira instance. Must be a plain http(s) URL with no query, fragment, or embedded credentials. |
 | `--jira-ca-file` | No | `/etc/ssl/certs/jira-internal-ca.pem` | *(empty)* | Path to a custom CA bundle for validating the Jira server's TLS certificate. |
-| `--jira-username` | No (requires `--enable-jira`) | `svc-atlassian-mcp` | *(empty)* | Jira username resolved into `JIRA_USERNAME`, letting `jira_authenticate` fall back to it and enabling automatic startup authentication when the password is also present. The variable named by `--jira-password-env` must already hold a value for `--non-interactive` installs or whenever `--agents` includes `codex`. Omit entirely to leave both features off. |
+| `--jira-api-version` | No | `10.7` (`legacy`\|`10.7`) | `legacy` | Selects the Jira runtime mode written to `JIRA_API_VERSION`. Legacy keeps optional username/password auth. Jira 10.7 rejects `--jira-username`; `--jira-access-token-env` must resolve to a non-whitespace value only for non-interactive installs or whenever Codex is selected. |
+| `--jira-access-token-env` | No | `JIRA_ACCESS_TOKEN` | `JIRA_ACCESS_TOKEN` | Name of the environment variable that holds the Jira 10.7 access token. Used only when `--jira-api-version 10.7`; the wrapper maps it to `JIRA_ACCESS_TOKEN` at runtime. The named variable must already hold a non-whitespace value for `--non-interactive` installs or whenever `--agents` includes `codex`, because Codex receives the resolved value in `config.toml`. Interactive non-Codex Bash installs may defer token resolution to wrapper runtime; dry-runs may omit it because they write no wrapper or config. |
+| `--jira-username` | No (requires `--enable-jira` and `--jira-api-version legacy`) | `svc-atlassian-mcp` | *(empty)* | Jira username resolved into `JIRA_USERNAME`, letting `jira_authenticate` fall back to it and enabling automatic startup authentication when the password is also present. The variable named by `--jira-password-env` must already hold a value for `--non-interactive` installs or whenever `--agents` includes `codex`. Omit entirely to leave both features off. |
 | `--jira-password-env` | No | `JIRA_PASSWORD` | `JIRA_PASSWORD` | Name of the environment variable the wrapper reads the Jira password from at runtime when `--jira-username` is set; for Codex, the resolved value is written into `config.toml` instead. |
 | `--enable-confluence` | No (flag; at least one of `--enable-jira`/`--enable-confluence`/`--enable-bitbucket` is required) | — | disabled | Enables the Confluence module and writes `CONFLUENCE_BASE_URL`/`CONFLUENCE_CA_FILE` into the wrapper (and, for Codex, into `config.toml`). |
 | `--confluence-base-url` | Yes, if `--enable-confluence` | `https://confluence.internal.example.com/confluence` | *(empty)* | Base URL of the Confluence instance. Must be a plain http(s) URL with no query, fragment, or embedded credentials. |
@@ -218,15 +248,17 @@ The installer resolves these indirection variables at install time and persists 
 # Persist for the user account (Windows User environment store)
 [Environment]::SetEnvironmentVariable('BITBUCKET_BEARER_TOKEN', '<your-bitbucket-token>', 'User')
 [Environment]::SetEnvironmentVariable('JIRA_PASSWORD', '<your-jira-password>', 'User')
+[Environment]::SetEnvironmentVariable('JIRA_ACCESS_TOKEN', '<your-jira-10-7-access-token>', 'User')
 [Environment]::SetEnvironmentVariable('CONFLUENCE_PASSWORD', '<your-confluence-password>', 'User')
 
 # Load them into the current session (or open a new terminal)
 $env:BITBUCKET_BEARER_TOKEN = [Environment]::GetEnvironmentVariable('BITBUCKET_BEARER_TOKEN', 'User')
 $env:JIRA_PASSWORD = [Environment]::GetEnvironmentVariable('JIRA_PASSWORD', 'User')
+$env:JIRA_ACCESS_TOKEN = [Environment]::GetEnvironmentVariable('JIRA_ACCESS_TOKEN', 'User')
 $env:CONFLUENCE_PASSWORD = [Environment]::GetEnvironmentVariable('CONFLUENCE_PASSWORD', 'User')
 
 # Confirm they are visible to the process the installer will run in
-foreach ($name in 'BITBUCKET_BEARER_TOKEN', 'JIRA_PASSWORD', 'CONFLUENCE_PASSWORD') {
+foreach ($name in 'BITBUCKET_BEARER_TOKEN', 'JIRA_PASSWORD', 'JIRA_ACCESS_TOKEN', 'CONFLUENCE_PASSWORD') {
     if ([string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable($name))) {
         "$name is missing"
     } else {
@@ -235,7 +267,7 @@ foreach ($name in 'BITBUCKET_BEARER_TOKEN', 'JIRA_PASSWORD', 'CONFLUENCE_PASSWOR
 }
 ```
 
-Use custom variable names instead of the defaults above by passing `-BitbucketTokenEnv`, `-JiraPasswordEnv`, and/or `-ConfluencePasswordEnv` with the matching name to `install-from-remote.ps1`.
+Use custom variable names instead of the defaults above by passing `-BitbucketTokenEnv`, `-JiraPasswordEnv`, `-JiraAccessTokenEnv`, and/or `-ConfluencePasswordEnv` with the matching name to `install-from-remote.ps1`.
 
 Install the latest stable release. This is the standard, full-argument form — every
 supported parameter is listed; `-ReleaseTag`/`-Binary` (mutually exclusive alternatives to
@@ -256,6 +288,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File $InstallerFile `
   -EnableJira `
   -JiraBaseUrl 'https://jira.internal.example.com/jira' `
   -JiraCaFile 'C:\certs\jira-internal-ca.pem' `
+  -JiraApiVersion legacy `
   -JiraUsername 'svc-atlassian-mcp' `
   -JiraPasswordEnv 'JIRA_PASSWORD' `
   -EnableConfluence `
@@ -270,6 +303,21 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File $InstallerFile `
   -BitbucketTokenEnv 'BITBUCKET_BEARER_TOKEN' `
   -BitbucketCaFile 'C:\certs\bitbucket-internal-ca.pem' `
   -AtlassianTlsVerify false `
+  -NonInteractive
+```
+
+For Jira 10.7, use the access-token mode and omit legacy username/password parameters:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File $InstallerFile `
+  -InstallDir (Join-Path $HOME '.local\bin') `
+  -Agents Both `
+  -Scope User `
+  -ProjectDir (Get-Location).Path `
+  -EnableJira `
+  -JiraBaseUrl 'https://jira.internal.example.com/jira' `
+  -JiraApiVersion 10.7 `
+  -JiraAccessTokenEnv 'JIRA_ACCESS_TOKEN' `
   -NonInteractive
 ```
 
@@ -302,7 +350,7 @@ Restart Claude Code, Codex, Cursor, Kiro, and open terminals after a Windows ins
 
 ### PowerShell Installer Arguments
 
-There is no wrapper script on Windows: the installer resolves all module config, plus the Bitbucket token and optional Jira/Confluence credentials, directly into a fixed set of Windows **User** environment variables (and, for Codex, into `config.toml`) at install time.
+There is no wrapper script on Windows: the installer resolves all module config, plus the Bitbucket token, Jira 10.7 access token, and optional legacy Jira/Confluence credentials, directly into a fixed set of Windows **User** environment variables (and, for Codex, into `config.toml`) at install time.
 
 | Argument | Required | Sample value | Default | Description |
 | --- | --- | --- | --- | --- |
@@ -315,7 +363,9 @@ There is no wrapper script on Windows: the installer resolves all module config,
 | `-EnableJira` | No (switch; at least one of `-EnableJira`/`-EnableConfluence`/`-EnableBitbucket` is required) | — | disabled | Enables the Jira module and persists `JIRA_BASE_URL`/`JIRA_CA_FILE` as User environment variables. |
 | `-JiraBaseUrl` | Yes, if `-EnableJira` | `https://jira.internal.example.com/jira` | *(empty)* | Base URL of the Jira instance. Must be a plain http(s) URL with no query, fragment, or embedded credentials. |
 | `-JiraCaFile` | No | `C:\certs\jira-internal-ca.pem` | *(empty)* | Path to a custom CA bundle for validating the Jira server's TLS certificate. |
-| `-JiraUsername` | No (requires `-EnableJira`) | `svc-atlassian-mcp` | *(empty)* | Jira username resolved into `JIRA_USERNAME`, letting `jira_authenticate` fall back to it and enabling automatic startup authentication when the password is also present. The variable named by `-JiraPasswordEnv` must already hold a value at install time whenever `-JiraUsername` is set. Omit entirely to leave both features off. |
+| `-JiraApiVersion` | No | `10.7` (`legacy`\|`10.7`) | `legacy` | Selects the Jira runtime mode persisted as `JIRA_API_VERSION`. Legacy keeps optional username/password auth. Jira 10.7 requires `-JiraAccessTokenEnv` to resolve to a non-whitespace value and rejects `-JiraUsername`. |
+| `-JiraAccessTokenEnv` | No | `JIRA_ACCESS_TOKEN` | `JIRA_ACCESS_TOKEN` | Name of the environment variable that holds the Jira 10.7 access token. Required only when `-JiraApiVersion 10.7`; it must resolve to a non-whitespace value, which is persisted as `JIRA_ACCESS_TOKEN` and, for Codex, written into `config.toml`. |
+| `-JiraUsername` | No (requires `-EnableJira` and `-JiraApiVersion legacy`) | `svc-atlassian-mcp` | *(empty)* | Jira username resolved into `JIRA_USERNAME`, letting `jira_authenticate` fall back to it and enabling automatic startup authentication when the password is also present. The variable named by `-JiraPasswordEnv` must already hold a value at install time whenever `-JiraUsername` is set. Omit entirely to leave both features off. |
 | `-JiraPasswordEnv` | No | `JIRA_PASSWORD` | `JIRA_PASSWORD` | Name of the environment variable the installer reads the Jira password from at install time when `-JiraUsername` is set; the resolved value is persisted to the `JIRA_PASSWORD` User environment variable and, for Codex, written into `config.toml`. |
 | `-EnableConfluence` | No (switch; at least one of `-EnableJira`/`-EnableConfluence`/`-EnableBitbucket` is required) | — | disabled | Enables the Confluence module and persists `CONFLUENCE_BASE_URL`/`CONFLUENCE_CA_FILE` as User environment variables. |
 | `-ConfluenceBaseUrl` | Yes, if `-EnableConfluence` | `https://confluence.internal.example.com/confluence` | *(empty)* | Base URL of the Confluence instance. Must be a plain http(s) URL with no query, fragment, or embedded credentials. |

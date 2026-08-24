@@ -1,42 +1,63 @@
 # Jira Tools
 
-The Jira module registers these tools after valid static `JIRA_BASE_URL` configuration:
+The Jira module registers one canonical, unversioned Jira tool roster after valid `JIRA_BASE_URL` static configuration. `JIRA_API_VERSION` selects the implementation:
+
+| Value | Authentication | Registered surface |
+|---|---|---|
+| unset or `legacy` | `jira_authenticate` accepts username/password or falls back to `JIRA_USERNAME`/`JIRA_PASSWORD`; credentials stay in process memory. | Legacy Jira Server `/rest/api/2` roster. |
+| `10.7` | `JIRA_ACCESS_TOKEN` is required at startup; `jira_authenticate` has an empty input schema and revalidates the configured token with `GET /myself`. | Jira Data Center 10.7 partial rollout, exactly 36 tools. |
+
+Static Jira 10.7 configuration:
+
+| Variable | Default | Notes |
+|---|---|---|
+| `JIRA_API_VERSION` | `legacy` | Must be `legacy` or `10.7`. |
+| `JIRA_ACCESS_TOKEN` | none | Required only when `JIRA_API_VERSION=10.7`; sent as Bearer auth and never accepted through tool input. |
+| `JIRA_MAX_ATTACHMENT_BYTES` | `104857600` | Positive decimal byte ceiling for one decoded attachment upload. Invalid values disable Jira registration. |
+
+The Bash and PowerShell installers configure `JIRA_API_VERSION` as `legacy` by default. Legacy installs may map optional `JIRA_USERNAME`/`JIRA_PASSWORD`; Jira 10.7 maps the variable named by `--jira-access-token-env` / `-JiraAccessTokenEnv` to `JIRA_ACCESS_TOKEN`. Bash requires a non-whitespace selected token only for non-interactive installs or Codex configuration. Interactive non-Codex Bash installs may defer token resolution to wrapper runtime; dry-runs may omit it because they validate arguments without writing a wrapper or config. PowerShell has no wrapper and resolves a non-whitespace token at install time. Do not put the token value in installer commands, URLs, logs, or docs.
+
+Jira 10.7 registers these 36 canonical tools:
 
 | Tool | Access | Notes |
 |---|---|---|
-| `jira_authenticate` | Sensitive session setup | Accepts username and password for this process only. Result `data.server` and `data.user` are redacted before return. Review MCP client logging/history policy before use. |
-| `jira_get_issue` | Read-only | Reads one issue by `issueIdOrKey` and returns Jira's JSON under `data.issue`; optional `fields` and `expand` are comma-joined and passed through. |
-| `jira_add_issue_comment` | Additive write | Adds a comment; optional visibility uses Jira native `role` or `group`. The server does not replay ambiguous POST failures. |
-| `jira_update_issue_fields` | Write | Sends native Jira `fields` and/or `update` JSON; `returnFields` and `returnExpand` require `returnIssue=true`; read-back can return partial success on refresh failure. |
-| `jira_transition_issue` | Write | Transitions by ID or exact name; duplicate names are rejected as ambiguous. `returnFields` and `returnExpand` require `returnIssue=true`. |
-| `jira_create_issue` | Additive write | Creates one issue from native Jira `fields` (required) and optional `update` JSON; `data` is the redacted created object (`id`, `key`, `self`). No post-mutation read-back (there is no pre-existing issue to refresh). |
-| `jira_bulk_create_issues` | Additive write | Creates multiple issues in one call from `issueUpdates` (required, non-empty list of `{fields, update?}`); `data` is the redacted upstream `{issues, errors}` body as-is. A non-empty `errors` array does **not** make the tool report failure -- callers must inspect `data.errors` themselves to see which rows failed. |
-| `jira_delete_issue` | Destructive write | Permanently deletes one issue by `issueIdOrKey`; `deleteSubtasks` is sent only when explicitly set to `true`. Irreversible: no post-mutation read-back (the issue no longer exists). |
-| `jira_assign_issue` | Destructive write | Assigns or unassigns an issue's assignee. `name` empty or omitted sends the literal body `{"name": ""}` to unassign (never a null body); a non-empty `name` assigns that user. Whether an empty-string body actually unassigns is Jira project/server config-dependent. Supports the same `returnIssue`/`returnFields`/`returnExpand` read-back triad as `jira_update_issue_fields`. |
-| `jira_search_issues` | Read-only | Runs a JQL search (`jql` required) via Jira's POST search endpoint to avoid URL-length limits; optional `startAt`, `maxResults`, `fields`, `expand`, `validateQuery` are included in the request only when the caller sets them. `data` is the redacted `{startAt, maxResults, total, issues}` response. |
-| `jira_list_issue_comments` | Read-only | Lists one issue's comments with optional `startAt`/`maxResults` pagination and comma-joined `expand`. `orderBy` is sent only when the caller sets it non-blank -- whether Jira 6.4.14 honors `orderBy` on this endpoint at all is itself patch-dependent, so it is never defaulted or guessed. `data` is the redacted `{startAt, maxResults, total, comments}` response. |
-| `jira_update_issue_comment` | Write | Updates one comment's `body` (required) and optional `visibility` (native `role`/`group`, same validation as `jira_add_issue_comment`) by `issueIdOrKey`/`commentId`. `data.comment` always carries the redacted updated comment; supports the same `returnIssue`/`returnFields`/`returnExpand` read-back triad as `jira_update_issue_fields`, adding `data.issue` alongside `data.comment` on a successful refresh. `expand` is accepted on input for schema parity with Jira's optional query on this endpoint, but is not currently forwarded to Jira -- the shared PUT client helper has no query-parameter support (a future `PutJSONQuery`, mirroring the existing `PostJSONQuery`, would be needed to add it). |
-| `jira_delete_issue_comment` | Destructive write | Permanently deletes one comment by `issueIdOrKey`/`commentId` (204, no body). Unlike `jira_delete_issue`, the parent issue still exists afterward, so it supports the same `returnIssue`/`returnFields`/`returnExpand` read-back triad as `jira_assign_issue`. |
-| `jira_list_issue_transitions` | Read-only | Lists an issue's available workflow transitions; `transitionId` optionally filters to one. `expand` defaults to `transitions.fields` (the spec's own recommendation for seeing required transition-screen fields) when the caller omits it; a caller-supplied `expand` replaces that default outright rather than being merged with it. `data` is the redacted `{transitions}` response. |
-| `jira_add_issue_attachment` | Additive write | Uploads one file to an issue by `issueIdOrKey`, `filename` (required), and `contentBase64` (required) -- content must be base64-encoded since MCP tool inputs are JSON-only and carry no raw file handle; an invalid `contentBase64` value fails validation before any network call. Jira 6.4.14 responds with **HTTP 200 (not 201)** and a **JSON array** of attachment objects, which is wrapped and redacted as `data.attachments`. Supports the same `returnIssue`/`returnFields`/`returnExpand` read-back triad as `jira_update_issue_fields`. |
-| `jira_delete_issue_attachment` | Destructive write | Permanently deletes one attachment by `attachmentId` (required) only -- this endpoint's REST path is `/attachment/{id}`, with **no issue key** anywhere in the path or this tool's input. No post-mutation read-back triad (there is no issue key to anchor a refresh). Irreversible. |
-| `jira_list_issue_worklogs` | Read-only | Lists one issue's worklog entries by `issueIdOrKey`. `data` is the redacted `{startAt, maxResults, total, worklogs}` response. |
-| `jira_add_issue_worklog` | Additive write | Records a worklog entry on `issueIdOrKey` with `timeSpentSeconds` (required, must be `> 0`); optional `comment` and `started` (a Jira-format datetime string, passed through as-is). Optional `adjustEstimate` must be exactly one of `new`, `leave`, `manual`, `auto`; when set, `adjustEstimate` plus optional `newEstimate`/`reduceBy` are sent as **query parameters**, while `comment`/`started`/`timeSpentSeconds` are sent in the **JSON body** -- mirroring Jira's own request shape for this endpoint. `data.worklog` carries the redacted created worklog object (HTTP 201). Supports the same `returnIssue`/`returnFields`/`returnExpand` read-back triad as `jira_update_issue_fields`. |
-| `jira_get_issue_watchers` | Read-only | Lists one issue's watchers by `issueIdOrKey`. `data` is the redacted `{isWatching, watchCount, watchers}` response. |
-| `jira_add_issue_watcher` | Additive write | Adds `username` (required) as a watcher on `issueIdOrKey`. The request body is the **bare JSON string** `username` itself (e.g. `"bob"`), not an object -- this is Jira's own wire shape for this endpoint, not a bug. Supports the same `returnIssue`/`returnFields`/`returnExpand` read-back triad as `jira_update_issue_fields`. |
-| `jira_remove_issue_watcher` | Destructive write | Removes `username` (required) as a watcher from `issueIdOrKey`. Unlike `jira_add_issue_watcher`, `username` travels on the **query string** here, with no request body at all. Supports the same `returnIssue`/`returnFields`/`returnExpand` read-back triad as `jira_assign_issue`. Irreversible in the sense that the caller must re-add the watcher explicitly to undo it. |
-| `jira_vote_issue` | Additive write | Adds the authenticated user's vote to `issueIdOrKey` via a bodyless POST (204, no response body). Supports the same `returnIssue`/`returnFields`/`returnExpand` read-back triad as `jira_update_issue_fields`. |
-| `jira_unvote_issue` | Destructive write | Removes the authenticated user's vote from `issueIdOrKey` via a DELETE with no query parameters and no body (204). Supports the same `returnIssue`/`returnFields`/`returnExpand` read-back triad as `jira_assign_issue`. |
-| `jira_create_issue_link` | Additive write | Creates a native Jira issue link from `type`, `inwardIssue`, and `outwardIssue` (all required native Jira JSON objects, e.g. `type: {"name":"Blocks"}`, `inwardIssue: {"key":"PROJ-123"}`) plus optional `comment`. The REST path is `/issueLink` at the API root -- **not** nested under `/issue/...` -- so no `issueIdOrKey` path validation applies to this tool. Jira typically returns 201 with no response body, so success is reported as `data.mutationApplied: true`. No post-mutation read-back triad: two issues are involved and there is no single unambiguous anchor to refresh. |
-| `jira_create_component` | Additive write | Creates one Jira Component via `POST /rest/api/2/component` from `projectKey` (required), `name` (required), and optional `description`, `leadUserName`, `assigneeType`. The tool exposes no `projectId`; `projectKey` is sent to Jira as body field `project`, and neither `projectKey` nor `projectId` is sent in the Jira JSON. `data` is Jira's redacted Component JSON. Duplicate names and `assigneeType: "UNASSIGNED"` are Jira policy decisions and pass through as Jira success or sanitized error envelopes. |
-| `jira_get_component` | Read-only | Reads one Jira Component by `componentId` via `GET /rest/api/2/component/{componentId}`. `data` is Jira's redacted Component JSON. |
-| `jira_update_component` | Destructive write | Partially updates one Jira Component by `componentId` via `PUT /rest/api/2/component/{componentId}`. At least one of `name`, `description`, `leadUserName`, or `assigneeType` must be supplied; omitted fields are not sent, while explicitly empty strings are sent so Jira can clear fields when it supports that behavior. Its MCP `destructiveHint=true` is a client safety/approval hint because the call may rename or clear Component metadata; Jira permissions remain enforced by Jira. Jira may return either a JSON Component body or an empty HTTP 200; JSON is preserved in `data`, and an empty 200 returns `data.mutationApplied: true`. Duplicate names and `UNASSIGNED` are passed through from Jira. |
-| `jira_delete_component` | Destructive write | Deletes one Jira Component by `componentId` via exactly one `DELETE /rest/api/2/component/{componentId}`. Optional `moveIssuesTo` is sent only as a query parameter when supplied. The tool does not retry and does not pre-check same-component, missing-component, or cross-project replacement policy; Jira's success or sanitized error envelope is passed through. A 204 response returns `data.mutationApplied: true`. |
-| `jira_get_component_issue_count` | Read-only | Reads Jira's related issue count for one Component via `GET /rest/api/2/component/{componentId}/relatedIssueCounts`. `data` is Jira's redacted native count object, including zero counts. |
-| `jira_list_project_components` | Read-only | Lists Components for one project ID or key via `GET /rest/api/2/project/{projectIdOrKey}/components`. `data` is Jira's redacted bare array, including an empty `[]`; the tool does not fabricate pagination, uniqueness checks, or assignee policy. |
+| `jira_authenticate` | Read-only status | Empty input schema; validates the configured access token with `GET /myself` and returns redacted user data. |
+| `jira_get_issue` | Read-only | Reads one issue by `issueIdOrKey`. |
+| `jira_create_issue` | Additive write | Creates one issue from Jira native create fields. |
+| `jira_bulk_create_issues` | Additive write | Creates multiple issues and preserves Jira's accepted bulk response, including row-level errors. |
+| `jira_update_issue_fields` | Destructive write | Updates native issue `fields` and/or `update` operations. |
+| `jira_delete_issue` | Destructive write | Deletes one issue. |
+| `jira_assign_issue` | Destructive write | Assigns or unassigns one issue. |
+| `jira_archive_issue` | Destructive write | Archives one issue. |
+| `jira_restore_issue` | Destructive write | Restores one archived issue. |
+| `jira_get_issue_editmeta` | Read-only | Reads edit metadata for one issue. |
+| `jira_get_create_issue_types` | Read-only | Reads issue types available for create in one project. |
+| `jira_get_create_fields` | Read-only | Reads create fields for one project issue type. |
+| `jira_list_issue_transitions` | Read-only | Lists workflow transitions for one issue. |
+| `jira_transition_issue` | Destructive write | Performs one workflow transition. |
+| `jira_search_issues` | Read-only | Runs Jira POST `/search`; changelog search is represented with `expand=["changelog"]`. |
+| `jira_list_issue_comments` | Read-only | Lists comments for one issue. |
+| `jira_add_issue_comment` | Additive write | Adds one issue comment. |
+| `jira_get_issue_comment` | Read-only | Reads one issue comment. |
+| `jira_update_issue_comment` | Destructive write | Updates one issue comment. |
+| `jira_delete_issue_comment` | Destructive write | Deletes one issue comment. |
+| `jira_get_attachment_capabilities` | Read-only | Reads Jira attachment enabled/upload-limit metadata. |
+| `jira_add_issue_attachment` | Additive write | Uploads one JSON-safe base64 file as multipart field `file`; sends `X-Atlassian-Token: no-check`; rejects decoded payloads above `JIRA_MAX_ATTACHMENT_BYTES`. |
+| `jira_get_attachment` | Read-only | Reads one attachment metadata record. |
+| `jira_delete_issue_attachment` | Destructive write | Deletes one attachment by global attachment ID. |
+| `jira_get_fields` | Read-only | Reads Jira field metadata. |
+| `jira_create_custom_field` | Destructive write | Creates one custom field. |
+| `jira_get_issue_types` | Read-only | Reads issue type metadata. |
+| `jira_get_priorities` | Read-only | Reads priority metadata. |
+| `jira_get_statuses` | Read-only | Reads status metadata. |
+| `jira_get_resolutions` | Read-only | Reads resolution metadata. |
+| `jira_get_current_user` | Read-only | Reads the access-token-authenticated user. |
+| `jira_get_user` | Read-only | Reads one user by username or key. |
+| `jira_search_users` | Read-only | Searches users. |
+| `jira_pick_users` | Read-only | Uses Jira user picker. |
+| `jira_find_assignable_users` | Read-only | Finds assignable users for one issue or project context. |
+| `jira_get_workflows` | Read-only | Reads workflow metadata. |
 
-All tool results use the shared envelope: `success`, `service`, `tool`, `data`, `error`, and optional `meta`.
+The original Jira 10.7 reference contract is 59 canonical names from the Jira Data Center 10.7.4 baseline in `docs/specs/jira-10.7-tool-matrix.md`. The remaining 23 names are deferred and unregistered in this rollout: worklogs (`jira_list_issue_worklogs`, `jira_add_issue_worklog`, `jira_get_issue_worklog`, `jira_update_issue_worklog`, `jira_delete_issue_worklog`), watchers/votes (`jira_get_issue_watchers`, `jira_add_issue_watcher`, `jira_remove_issue_watcher`, `jira_get_issue_votes`, `jira_vote_issue`, `jira_unvote_issue`), project reads/roles (`jira_list_projects`, `jira_get_project`, `jira_list_project_components`, `jira_list_project_versions`, `jira_get_project_statuses`, `jira_get_project_roles`, `jira_get_project_role`, `jira_add_project_role_actors`, `jira_remove_project_role_actor`), and project administration (`jira_create_project`, `jira_update_project`, `jira_delete_project`).
 
-Issue Component assignment is still handled by `jira_update_issue_fields` using native Jira `fields`/`update` JSON. There is intentionally no separate Issue Component wrapper.
-
-Local tests cover the documented Jira Server 6.4.14 wire contract. Release against an actual Jira environment remains user-owned: use disposable Components and Issues, verify duplicate-name, `UNASSIGNED`, update-body, delete-replacement, empty-list, count, and redaction behavior in that environment, and release only after those results are acceptable.
+All tool results use the shared envelope: `success`, `service`, `tool`, `data`, `error`, and optional `meta`. Local build and SDK-boundary checks do not prove live Jira 10.7.4 compatibility; live proof remains a separate UAT gate.

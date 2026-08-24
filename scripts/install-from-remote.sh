@@ -40,7 +40,11 @@ Common options:
   --enable-jira
   --jira-base-url URL                  required with --enable-jira
   --jira-ca-file FILE_PATH
-  --jira-username NAME                 optional; requires --enable-jira
+  --jira-api-version legacy|10.7       default: legacy
+  --jira-access-token-env VARIABLE_NAME
+                                      default: JIRA_ACCESS_TOKEN; used for Jira
+                                      10.7 and mapped to JIRA_ACCESS_TOKEN
+  --jira-username NAME                 optional for legacy; requires --enable-jira
   --jira-password-env VARIABLE_NAME    default: JIRA_PASSWORD
   --enable-confluence
   --confluence-base-url URL            required with --enable-confluence
@@ -100,6 +104,13 @@ validate_token_env_name() {
   local flag_name="$1"
   local value="$2"
   [[ "$value" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || die "$flag_name must be a shell variable name"
+}
+
+# Returns success only when the selected environment variable resolves to a non-whitespace value.
+env_value_is_nonblank() {
+  local name="$1"
+  local value="${!name:-}"
+  [[ -n "${value//[[:space:]]/}" ]]
 }
 
 # Reads the agent target only from the controlling terminal so piped installer source is never consumed as user input.
@@ -237,22 +248,42 @@ write_wrapper() {
     echo "#!/usr/bin/env bash"
     echo "set -euo pipefail"
     echo "export ATLASSIAN_TLS_VERIFY=$(shell_quote "$atlassian_tls_verify")"
+    if [[ "$enable_jira" == "yes" && "$jira_api_version" == "10.7" ]]; then
+      # Capture before clearing fixed runtime keys so --jira-access-token-env=JIRA_ACCESS_TOKEN works.
+      echo "jira_access_token_value=\"\${${jira_access_token_env}:-}\""
+    fi
+    if [[ "$enable_jira" == "yes" && "$jira_api_version" == "legacy" && -n "$jira_username" ]]; then
+      # Capture before clearing fixed runtime keys so --jira-password-env=JIRA_PASSWORD works.
+      echo "jira_password_value=\"\${${jira_password_env}:-}\""
+    fi
     if [[ -n "$confluence_username" ]]; then
       # Capture before clearing fixed runtime keys so --confluence-password-env=CONFLUENCE_PASSWORD works.
       echo "confluence_password_value=\"\${${confluence_password_env}:-}\""
     fi
+    # Jira is installer-managed here: clear stale fixed runtime values before exporting the selected mode.
+    echo "unset JIRA_BASE_URL JIRA_CA_FILE JIRA_API_VERSION JIRA_ACCESS_TOKEN JIRA_PAT JIRA_USERNAME JIRA_PASSWORD"
     # Confluence is installer-managed here: clear stale fixed runtime values before exporting selected config.
     echo "unset CONFLUENCE_BASE_URL CONFLUENCE_CA_FILE CONFLUENCE_USERNAME CONFLUENCE_PASSWORD"
-    [[ "$enable_jira" == "yes" ]] && echo "export JIRA_BASE_URL=$(shell_quote "$jira_base_url")"
-    [[ -n "$jira_ca_file" ]] && echo "export JIRA_CA_FILE=$(shell_quote "$jira_ca_file")"
-    if [[ -n "$jira_username" ]]; then
-      echo "export JIRA_USERNAME=$(shell_quote "$jira_username")"
-      # The password stays in the caller's environment; the wrapper only maps the configured variable name.
-      echo "if [[ -z \"\${${jira_password_env}:-}\" ]]; then"
-      echo "  echo \"JIRA password environment variable ${jira_password_env} is not set\" >&2"
-      echo "  exit 1"
-      echo "fi"
-      echo "export JIRA_PASSWORD=\"\${${jira_password_env}}\""
+    if [[ "$enable_jira" == "yes" ]]; then
+      echo "export JIRA_BASE_URL=$(shell_quote "$jira_base_url")"
+      echo "export JIRA_API_VERSION=$(shell_quote "$jira_api_version")"
+      [[ -n "$jira_ca_file" ]] && echo "export JIRA_CA_FILE=$(shell_quote "$jira_ca_file")"
+      if [[ "$jira_api_version" == "10.7" ]]; then
+        # The access token stays in the caller's environment; the wrapper maps the configured variable name.
+        echo "if [[ -z \"\${jira_access_token_value//[[:space:]]/}\" ]]; then"
+        echo "  echo \"JIRA access token environment variable ${jira_access_token_env} is not set\" >&2"
+        echo "  exit 1"
+        echo "fi"
+        echo "export JIRA_ACCESS_TOKEN=\"\$jira_access_token_value\""
+      elif [[ -n "$jira_username" ]]; then
+        echo "export JIRA_USERNAME=$(shell_quote "$jira_username")"
+        # The password stays in the caller's environment; the wrapper maps the configured variable name.
+        echo "if [[ -z \"\$jira_password_value\" ]]; then"
+        echo "  echo \"JIRA password environment variable ${jira_password_env} is not set\" >&2"
+        echo "  exit 1"
+        echo "fi"
+        echo "export JIRA_PASSWORD=\"\$jira_password_value\""
+      fi
     fi
     [[ "$enable_confluence" == "yes" ]] && echo "export CONFLUENCE_BASE_URL=$(shell_quote "$confluence_base_url")"
     [[ -n "$confluence_ca_file" ]] && echo "export CONFLUENCE_CA_FILE=$(shell_quote "$confluence_ca_file")"
@@ -293,9 +324,12 @@ codex_env_lines() {
   echo "ATLASSIAN_TLS_VERIFY = \"$(toml_string "$atlassian_tls_verify")\""
   if [[ "$enable_jira" == "yes" ]]; then
     echo "JIRA_BASE_URL = \"$(toml_string "$jira_base_url")\""
+    echo "JIRA_API_VERSION = \"$(toml_string "$jira_api_version")\""
   fi
   [[ -n "$jira_ca_file" ]] && echo "JIRA_CA_FILE = \"$(toml_string "$jira_ca_file")\""
-  if [[ -n "$jira_username" ]]; then
+  if [[ "$enable_jira" == "yes" && "$jira_api_version" == "10.7" ]]; then
+    echo "JIRA_ACCESS_TOKEN = \"$(toml_string "${!jira_access_token_env}")\""
+  elif [[ -n "$jira_username" ]]; then
     echo "JIRA_USERNAME = \"$(toml_string "$jira_username")\""
     echo "JIRA_PASSWORD = \"$(toml_string "${!jira_password_env}")\""
   fi
@@ -525,6 +559,8 @@ project_dir="$(pwd)"
 enable_jira="no"
 jira_base_url=""
 jira_ca_file=""
+jira_api_version="legacy"
+jira_access_token_env="JIRA_ACCESS_TOKEN"
 jira_username=""
 jira_password_env="JIRA_PASSWORD"
 enable_confluence="no"
@@ -554,6 +590,8 @@ while [[ $# -gt 0 ]]; do
     --enable-jira) enable_jira="yes"; shift ;;
     --jira-base-url) jira_base_url="${2:-}"; shift 2 ;;
     --jira-ca-file) jira_ca_file="${2:-}"; shift 2 ;;
+    --jira-api-version) jira_api_version="${2:-}"; shift 2 ;;
+    --jira-access-token-env) jira_access_token_env="${2:-}"; shift 2 ;;
     --jira-username) jira_username="${2:-}"; shift 2 ;;
     --jira-password-env) jira_password_env="${2:-}"; shift 2 ;;
     --enable-confluence) enable_confluence="yes"; shift ;;
@@ -594,6 +632,7 @@ fi
 normalize_agents "$agents"
 [[ "$enable_jira" == "yes" || "$enable_confluence" == "yes" || "$enable_bitbucket" == "yes" ]] || die "select at least one module with --enable-jira, --enable-confluence, or --enable-bitbucket"
 [[ "$atlassian_tls_verify" == "true" || "$atlassian_tls_verify" == "false" ]] || die "--atlassian-tls-verify must be true or false"
+[[ "$jira_api_version" == "legacy" || "$jira_api_version" == "10.7" ]] || die "--jira-api-version must be legacy or 10.7"
 if [[ "$select_cursor" == "yes" || "$select_kiro" == "yes" ]]; then
   command -v jq >/dev/null 2>&1 || die "jq is required when cursor or kiro is selected; install jq or remove cursor/kiro from --agents"
 fi
@@ -601,9 +640,17 @@ fi
 if [[ "$enable_jira" == "yes" ]]; then
   [[ -n "$jira_base_url" ]] || die "--jira-base-url is required with --enable-jira"
   require_url "--jira-base-url" "$jira_base_url"
+  if [[ "$jira_api_version" == "10.7" ]]; then
+    [[ -z "$jira_username" ]] || die "--jira-username cannot be used when --jira-api-version is 10.7"
+    validate_token_env_name "--jira-access-token-env" "$jira_access_token_env"
+    if [[ "$non_interactive" == "yes" || "$select_codex" == "yes" ]]; then
+      env_value_is_nonblank "$jira_access_token_env" || die "$jira_access_token_env is required when --jira-api-version is 10.7"
+    fi
+  fi
 fi
 if [[ -n "$jira_username" ]]; then
   [[ "$enable_jira" == "yes" ]] || die "--jira-username requires --enable-jira"
+  [[ "$jira_api_version" == "legacy" ]] || die "--jira-username cannot be used when --jira-api-version is 10.7"
   validate_token_env_name "--jira-password-env" "$jira_password_env"
   [[ "$non_interactive" != "yes" || -n "${!jira_password_env:-}" ]] || die "$jira_password_env is required for non-interactive installs when --jira-username is set"
   # Codex's config carries the resolved password directly (see codex_env_lines), unlike the wrapper

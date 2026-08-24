@@ -9,6 +9,8 @@ param(
     [switch]$EnableJira,
     [string]$JiraBaseUrl = '',
     [string]$JiraCaFile = '',
+    [string]$JiraApiVersion = 'legacy',
+    [string]$JiraAccessTokenEnv = 'JIRA_ACCESS_TOKEN',
     [string]$JiraUsername = '',
     [string]$JiraPasswordEnv = 'JIRA_PASSWORD',
     [switch]$EnableConfluence,
@@ -33,6 +35,7 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
 $Marker = 'atlassian-mcp managed block'
+$ManagedJiraEnvKeys = @('JIRA_BASE_URL', 'JIRA_CA_FILE', 'JIRA_API_VERSION', 'JIRA_ACCESS_TOKEN', 'JIRA_PAT', 'JIRA_USERNAME', 'JIRA_PASSWORD')
 $ManagedConfluenceEnvKeys = @('CONFLUENCE_BASE_URL', 'CONFLUENCE_CA_FILE', 'CONFLUENCE_USERNAME', 'CONFLUENCE_PASSWORD')
 $Script:Backups = @()
 $Script:DownloadDir = ''
@@ -302,11 +305,20 @@ function Get-ResolvedConfigEnv {
     $envVars = [ordered]@{ ATLASSIAN_TLS_VERIFY = $AtlassianTlsVerify.ToLowerInvariant() }
     if ($EnableJira) {
         $envVars['JIRA_BASE_URL'] = $JiraBaseUrl
+        $envVars['JIRA_API_VERSION'] = $JiraApiVersion
     }
     if (-not [string]::IsNullOrEmpty($JiraCaFile)) {
         $envVars['JIRA_CA_FILE'] = $JiraCaFile
     }
-    if (-not [string]::IsNullOrEmpty($JiraUsername)) {
+    if ($EnableJira -and $JiraApiVersion -eq '10.7') {
+        # Jira 10.7 accepts only the canonical fixed runtime key; the installer resolves
+        # the caller-selected indirection once and clears stale legacy keys during persistence.
+        $jiraAccessToken = Get-EnvValue $JiraAccessTokenEnv
+        if ([string]::IsNullOrWhiteSpace($jiraAccessToken)) {
+            Die "JIRA access token environment variable $JiraAccessTokenEnv is not set"
+        }
+        $envVars['JIRA_ACCESS_TOKEN'] = $jiraAccessToken
+    } elseif (-not [string]::IsNullOrEmpty($JiraUsername)) {
         # Optional: lets jira_authenticate skip its chat-input step (ADR-0004) and, when
         # combined with the process starting with these already set, authenticate
         # automatically at startup (ADR-0005). Resolved via -JiraPasswordEnv indirection so
@@ -361,6 +373,11 @@ function Get-ResolvedConfigEnv {
 # EnvironmentChange only refreshes processes launched afterward (e.g. via Explorer), not ones
 # already running.
 function Set-PersistedConfigEnv($EnvVars) {
+    foreach ($key in $ManagedJiraEnvKeys) {
+        if (-not $EnvVars.Contains($key)) {
+            [Environment]::SetEnvironmentVariable($key, $null, 'User')
+        }
+    }
     foreach ($key in $ManagedConfluenceEnvKeys) {
         if (-not $EnvVars.Contains($key)) {
             [Environment]::SetEnvironmentVariable($key, $null, 'User')
@@ -677,6 +694,10 @@ try {
         $Agents = Read-Host 'Select coding agents (claude,codex,cursor,kiro / both / all / none)'
     }
     Normalize-Agents $Agents
+    if ($JiraApiVersion -cne 'legacy' -and $JiraApiVersion -cne '10.7') {
+        Die '-JiraApiVersion must be legacy or 10.7'
+    }
+    Validate-TokenEnvName $JiraAccessTokenEnv
     Validate-TokenEnvName $JiraPasswordEnv
     Validate-TokenEnvName $ConfluencePasswordEnv
     Validate-TokenEnvName $BitbucketTokenEnv
@@ -688,10 +709,21 @@ try {
             Die '-JiraBaseUrl is required with -EnableJira'
         }
         Require-ServiceUrl '-JiraBaseUrl' $JiraBaseUrl
+        if ($JiraApiVersion -eq '10.7') {
+            if (-not [string]::IsNullOrEmpty($JiraUsername)) {
+                Die '-JiraUsername cannot be used when -JiraApiVersion is 10.7'
+            }
+            if ([string]::IsNullOrWhiteSpace((Get-EnvValue $JiraAccessTokenEnv))) {
+                Die "$JiraAccessTokenEnv is required when -JiraApiVersion is 10.7"
+            }
+        }
     }
     if (-not [string]::IsNullOrEmpty($JiraUsername)) {
         if (-not $EnableJira) {
             Die '-JiraUsername requires -EnableJira'
+        }
+        if ($JiraApiVersion -ne 'legacy') {
+            Die '-JiraUsername cannot be used when -JiraApiVersion is 10.7'
         }
         if ([string]::IsNullOrEmpty((Get-EnvValue $JiraPasswordEnv))) {
             Die "$JiraPasswordEnv is required when -JiraUsername is set"

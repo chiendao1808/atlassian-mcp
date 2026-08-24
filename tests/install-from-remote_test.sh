@@ -306,8 +306,8 @@ test_jira_version_and_access_token_config() {
   local claude_dir="$TMP_ROOT/jira-10-7-claude"
   assert_contains "$claude_dir/install/atlassian-mcp-run" "export JIRA_API_VERSION='10.7'"
   assert_contains "$claude_dir/install/atlassian-mcp-run" 'unset JIRA_BASE_URL JIRA_CA_FILE JIRA_API_VERSION JIRA_ACCESS_TOKEN JIRA_PAT JIRA_USERNAME JIRA_PASSWORD'
-  assert_contains "$claude_dir/install/atlassian-mcp-run" 'jira_access_token_value="${JIRA_ACCESS_TOKEN:-}"'
-  assert_contains "$claude_dir/install/atlassian-mcp-run" 'export JIRA_ACCESS_TOKEN="$jira_access_token_value"'
+  assert_contains "$claude_dir/install/atlassian-mcp-run" "jira_access_token_value=\"\${JIRA_ACCESS_TOKEN:-}\""
+  assert_contains "$claude_dir/install/atlassian-mcp-run" "export JIRA_ACCESS_TOKEN=\"\$jira_access_token_value\""
   assert_not_contains "$claude_dir/install/atlassian-mcp-run" 'export JIRA_USERNAME='
   assert_not_contains "$claude_dir/install/atlassian-mcp-run" 'export JIRA_PASSWORD='
   assert_contains "$claude_dir/project/.mcp.json" 'atlassian-mcp-run'

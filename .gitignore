@@ -11,4 +11,42 @@ scripts/bin/harness.exe
 .agents/skills/community
 
 # runtime
-.agents/orchestration/runtime
+.agents/orchestration/runtime/
+.playwright-cli/
+
+# dependencies
+node_modules/
+
+# cache
+__pycache__/
+*.py[cod]
+.cache/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# temp files
+*.tmp
+*.temp
+*.swp
+*~
+
+# build and test output
+/atlassian-mcp.exe
+dist/
+*.test
+*.out
+coverage.*
+
+# logs
+*.log
+
+# local env and credentials
+.env
+.env.*
+!.env.example
+
+# OS and IDE
+.DS_Store
+Thumbs.db
+.vscode/

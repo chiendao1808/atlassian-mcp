@@ -102,15 +102,17 @@ $Script:SelectClaude = $false
 $Script:SelectCodex = $false
 $Script:SelectCursor = $false
 $Script:SelectKiro = $false
+$Script:SelectOmp = $false
 
-# Normalizes the -Agents expression into the four selection flags. Accepts agent names in any
+# Normalizes the -Agents expression into the five selection flags. Accepts agent names in any
 # case, comma-separated combinations (repeated names are deduplicated), and the standalone
-# aliases Both (Claude+Codex), All (Claude+Codex+Cursor+Kiro), and None.
+# aliases Both (Claude+Codex), All (Claude+Codex+Cursor+Kiro+Omp), and None.
 function Normalize-Agents($Raw) {
     $Script:SelectClaude = $false
     $Script:SelectCodex = $false
     $Script:SelectCursor = $false
     $Script:SelectKiro = $false
+    $Script:SelectOmp = $false
     $names = @([string]$Raw -split ',')
     if ($names.Count -eq 0) {
         Die '-Agents must name an agent (or Both, All, None)'
@@ -128,6 +130,7 @@ function Normalize-Agents($Raw) {
         $Script:SelectCodex = $true
         $Script:SelectCursor = $true
         $Script:SelectKiro = $true
+        $Script:SelectOmp = $true
         return
     }
     if ($first -eq 'none') {
@@ -140,9 +143,10 @@ function Normalize-Agents($Raw) {
         elseif ($normalized -eq 'codex') { $Script:SelectCodex = $true }
         elseif ($normalized -eq 'cursor') { $Script:SelectCursor = $true }
         elseif ($normalized -eq 'kiro') { $Script:SelectKiro = $true }
+        elseif ($normalized -eq 'omp') { $Script:SelectOmp = $true }
         elseif ($normalized -in @('both', 'all', 'none')) { Die "$name cannot be combined with other agent names" }
         elseif ($normalized -eq '') { Die '-Agents must not contain empty names' }
-        else { Die "-Agents name '$name' must be one of: Claude, Codex, Cursor, Kiro (or the aliases Both, All, None)" }
+        else { Die "-Agents name '$name' must be one of: Claude, Codex, Cursor, Kiro, Omp (or the aliases Both, All, None)" }
     }
 }
 
@@ -258,7 +262,7 @@ function Copy-Atomically($From, $To) {
 }
 
 # Writes generated content atomically, optionally with rollback backup and new-file ACL restriction.
-function Write-FileAtomically($Content, $To, [bool]$Backup) {
+function Write-FileAtomically($Content, $To, [bool]$Backup, [bool]$Utf8 = $false) {
     if (Test-Path -LiteralPath $To -PathType Container) {
         throw "$To is a directory"
     }
@@ -271,7 +275,12 @@ function Write-FileAtomically($Content, $To, [bool]$Backup) {
         New-Item -ItemType Directory -Force -Path $parent | Out-Null
     }
     $tmp = "$To.tmp.$PID"
-    Set-Content -LiteralPath $tmp -Value $Content -Encoding ASCII
+    if ($Utf8) {
+        # Set-Content UTF8 adds a BOM on 5.1; .NET keeps merged JSON BOM-less on both hosts.
+        [System.IO.File]::WriteAllText($tmp, $Content, (New-Object System.Text.UTF8Encoding($false)))
+    } else {
+        Set-Content -LiteralPath $tmp -Value $Content -Encoding ASCII
+    }
     Move-FileIntoPlace $tmp $To
     Protect-NewFileAcl $To $created
 }
@@ -473,20 +482,231 @@ function New-KiroServerEntry($Command) {
     }
 }
 
-# Merges the atlassian entry into a JSON-backed agent config (Cursor/Kiro), preserving unrelated
+# OMP entry equality is structural and ordinal; legacy adapters keep their existing comparison.
+function Test-OmpEntryEqual($Existing, $Entry) {
+    if ($null -eq $Existing -or $Existing -isnot [pscustomobject]) { return $false }
+    $properties = @($Existing.PSObject.Properties)
+    if ($properties.Count -ne 3) { return $false }
+    foreach ($name in @('type', 'command', 'args')) {
+        $property = @($properties | Where-Object { $_.Name -ceq $name })
+        if ($property.Count -ne 1) { return $false }
+        $value = $property[0].Value
+        if ($name -eq 'args') {
+            if ($value -isnot [array] -or $value.Count -ne 0) { return $false }
+        } elseif ($value -isnot [string] -or $value -cne $Entry.PSObject.Properties[$name].Value) {
+            return $false
+        }
+    }
+    return $true
+}
+
+# Both hosts' JSON readers accept non-JSON extensions. Validate grammar without converting
+# values first: numbers may exceed .NET numeric ranges, and date strings must stay literal.
+function Assert-ConfigJsonSyntax([string]$Raw) {
+    if (-not ('AtlassianInstaller.ConfigJsonSyntax' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+
+namespace AtlassianInstaller {
+    public static class ConfigJsonSyntax {
+        private static void Invalid() { throw new FormatException("Invalid JSON syntax"); }
+
+        private static void ReadString(string text, ref int i) {
+            if (i >= text.Length || text[i++] != '"') Invalid();
+            while (i < text.Length) {
+                char c = text[i++];
+                if (c == '"') return;
+                if (c < 0x20) Invalid();
+                if (c != '\\') continue;
+                if (i == text.Length) Invalid();
+                c = text[i++];
+                if (c == 'u') {
+                    for (int n = 0; n < 4; n++) {
+                        if (i == text.Length) Invalid();
+                        char h = text[i++];
+                        if (!(h >= '0' && h <= '9') && !(h >= 'a' && h <= 'f') &&
+                            !(h >= 'A' && h <= 'F')) Invalid();
+                    }
+                } else if ("\"\\/bfnrt".IndexOf(c) < 0) Invalid();
+            }
+            Invalid();
+        }
+
+        private static bool Digit(string text, int i) {
+            return i < text.Length && text[i] >= '0' && text[i] <= '9';
+        }
+
+        private static void ReadNumber(string text, ref int i) {
+            if (text[i] == '-') i++;
+            if (!Digit(text, i)) Invalid();
+            if (text[i] == '0') i++;
+            else while (Digit(text, i)) i++;
+            if (i < text.Length && text[i] == '.') {
+                i++;
+                if (!Digit(text, i)) Invalid();
+                while (Digit(text, i)) i++;
+            }
+            if (i < text.Length && (text[i] == 'e' || text[i] == 'E')) {
+                i++;
+                if (i < text.Length && (text[i] == '+' || text[i] == '-')) i++;
+                if (!Digit(text, i)) Invalid();
+                while (Digit(text, i)) i++;
+            }
+        }
+
+        public static void Validate(string text) {
+            var containers = new Stack<char>();
+            // States: value, optional/required key, colon, optional array value, separator, end.
+            int state = 0, i = 0;
+            while (true) {
+                while (i < text.Length && (text[i] == ' ' || text[i] == '\t' ||
+                       text[i] == '\r' || text[i] == '\n')) i++;
+                if (state == 6) { if (i != text.Length) Invalid(); return; }
+                if (i == text.Length) Invalid();
+                char c = text[i];
+                if (state == 1 && c == '}') {
+                    i++; containers.Pop(); state = containers.Count == 0 ? 6 : 5;
+                } else if (state == 1 || state == 2) {
+                    ReadString(text, ref i); state = 3;
+                } else if (state == 3) {
+                    if (c != ':') Invalid();
+                    i++; state = 0;
+                } else if (state == 5) {
+                    if (c == ',') { i++; state = containers.Peek() == '}' ? 2 : 0; }
+                    else {
+                        if (c != containers.Pop()) Invalid();
+                        i++; state = containers.Count == 0 ? 6 : 5;
+                    }
+                } else if (state == 4 && c == ']') {
+                    i++; containers.Pop(); state = containers.Count == 0 ? 6 : 5;
+                } else {
+                    if (c == '{') { i++; containers.Push('}'); state = 1; continue; }
+                    if (c == '[') { i++; containers.Push(']'); state = 4; continue; }
+                    if (c == '"') ReadString(text, ref i);
+                    else if (c == '-' || Digit(text, i)) ReadNumber(text, ref i);
+                    else {
+                        string literal = c == 't' ? "true" : c == 'f' ? "false" : c == 'n' ? "null" : "";
+                        if (literal.Length == 0 || text.Length - i < literal.Length ||
+                            String.CompareOrdinal(text, i, literal, 0, literal.Length) != 0) Invalid();
+                        i += literal.Length;
+                    }
+                    state = containers.Count == 0 ? 6 : 5;
+                }
+            }
+        }
+    }
+}
+'@
+    }
+    [AtlassianInstaller.ConfigJsonSyntax]::Validate($Raw)
+}
+
+# Windows PowerShell keeps JSON strings; on PS7 use its bundled reader with date parsing off
+# (ConvertFrom-Json gained -DateKind only in 7.5), then project tokens without coercing strings.
+function ConvertFrom-ConfigJson($Raw) {
+    Assert-ConfigJsonSyntax $Raw
+    if ($PSVersionTable.PSVersion.Major -lt 6) {
+        return (ConvertFrom-Json $Raw)
+    }
+    $null = ConvertFrom-Json '{}'
+    $reader = [Newtonsoft.Json.JsonTextReader]::new([IO.StringReader]::new($Raw))
+    $reader.DateParseHandling = [Newtonsoft.Json.DateParseHandling]::None
+    try {
+        $token = [Newtonsoft.Json.Linq.JToken]::ReadFrom($reader)
+        if ($reader.Read()) { throw 'multiple JSON documents' }
+        return (ConvertFrom-ConfigJsonToken $token)
+    } finally {
+        $reader.Close()
+    }
+}
+
+function ConvertFrom-ConfigJsonToken($Token) {
+    if ($Token -is [Newtonsoft.Json.Linq.JObject]) {
+        $value = [pscustomobject]@{ }
+        foreach ($property in $Token.Properties()) {
+            $value | Add-Member -NotePropertyName $property.Name -NotePropertyValue (ConvertFrom-ConfigJsonToken $property.Value)
+        }
+        return $value
+    }
+    if ($Token -is [Newtonsoft.Json.Linq.JArray]) {
+        $items = @(
+            foreach ($item in $Token) { ConvertFrom-ConfigJsonToken $item }
+        )
+        return ,$items
+    }
+    return $Token.Value
+}
+
+# PSObject's indexer and Add-Member are case-insensitive; reject variants before either can
+# mistake an unrelated JSON key for the exact managed name, even when replacement is allowed.
+function Get-ExactConfigProperty($Object, $Name, $Path) {
+    foreach ($property in $Object.PSObject.Properties) {
+        if ($property.Name -ieq $Name) {
+            if ($property.Name -cne $Name) {
+                throw "config at $Path contains case variant '$($property.Name)' of '$Name'"
+            }
+            return $property
+        }
+    }
+    return $null
+}
+
+# Decode strictly before parsing so legacy encodings cannot silently lose unrelated text.
+function Read-ConfigJson($Path) {
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    $encoding = New-Object System.Text.UTF8Encoding($false, $true)
+    try {
+        $raw = $encoding.GetString($bytes)
+    } catch [System.Text.DecoderFallbackException] {
+        throw "existing config at $Path is not valid UTF-8"
+    }
+    if ($raw.Length -gt 0 -and $raw[0] -eq [char]0xFEFF) {
+        $raw = $raw.Substring(1)
+    }
+    return $raw
+}
+
+# Consult only OMP's global disable list, even for project installs; this is advisory, not a merge.
+function Warn-OmpDisabled {
+    $path = Join-Path (Get-HomeDir) '.omp\agent\mcp.json'
+    try {
+        $raw = Read-ConfigJson $path
+        if ([string]::IsNullOrWhiteSpace($raw) -or -not $raw.TrimStart().StartsWith('{')) { return }
+        $doc = ConvertFrom-ConfigJson $raw
+        $property = Get-ExactConfigProperty $doc 'disabledServers' $path
+        if ($null -ne $property -and $property.Value -is [array]) {
+            foreach ($name in $property.Value) {
+                if ($name -is [string] -and [string]::Equals($name, 'atlassian', [StringComparison]::Ordinal)) {
+                    Write-Warning 'OMP has atlassian disabled; run /mcp enable atlassian to enable it'
+                    return
+                }
+            }
+        }
+    } catch {
+        # Missing, unreadable or malformed advisory config does not invalidate registration.
+        return
+    }
+}
+
+# Merges the atlassian entry into a JSON-backed agent config (Cursor/Kiro/OMP), preserving unrelated
 # root properties and unrelated mcpServers entries. Returns the merged JSON string, or $null when
 # the existing entry is already identical (idempotent no-op). Throws on malformed input or an
 # unaccepted conflict so the caller's transaction can roll back.
-function Merge-McpJson($Path, $Entry) {
+function Merge-McpJson($Path, $Entry, [bool]$Omp = $false) {
     if (Test-Path -LiteralPath $Path -PathType Container) {
         throw "refusing to replace directory config at $Path"
     }
     $doc = [pscustomobject]@{ }
     if (Test-Path -LiteralPath $Path -PathType Leaf) {
-        $raw = Get-Content -LiteralPath $Path -Raw
+        $raw = Read-ConfigJson $Path
         if (-not [string]::IsNullOrWhiteSpace($raw)) {
+            # ConvertFrom-Json unrolls root arrays differently on 5.1/7; reject before conversion.
+            if (-not $raw.TrimStart().StartsWith('{')) {
+                throw "existing config at $Path must be a JSON object"
+            }
             try {
-                $parsed = ConvertFrom-Json $raw
+                $parsed = ConvertFrom-ConfigJson $raw
             } catch {
                 throw "existing config at $Path is not valid JSON"
             }
@@ -497,17 +717,24 @@ function Merge-McpJson($Path, $Entry) {
         }
     }
     $servers = $null
-    $hasServers = $null -ne $doc.PSObject.Properties['mcpServers']
+    $serversProperty = Get-ExactConfigProperty $doc 'mcpServers' $Path
+    $hasServers = $null -ne $serversProperty
     if ($hasServers) {
-        $servers = $doc.PSObject.Properties['mcpServers'].Value
+        $servers = $serversProperty.Value
         if ($null -eq $servers -or $servers -isnot [pscustomobject]) {
             throw "mcpServers in $Path must be a JSON object"
         }
     }
-    if ($hasServers -and $null -ne $servers.PSObject.Properties['atlassian']) {
-        $existingJson = ConvertTo-Json $servers.PSObject.Properties['atlassian'].Value -Depth 100
-        $entryJson = ConvertTo-Json $Entry -Depth 100
-        if ($existingJson -eq $entryJson) {
+    $entryProperty = if ($hasServers) { Get-ExactConfigProperty $servers 'atlassian' $Path } else { $null }
+    if ($null -ne $entryProperty) {
+        $identical = if ($Omp) {
+            Test-OmpEntryEqual $entryProperty.Value $Entry
+        } else {
+            $existingJson = ConvertTo-Json $entryProperty.Value -Depth 100
+            $entryJson = ConvertTo-Json $Entry -Depth 100
+            $existingJson -eq $entryJson
+        }
+        if ($identical) {
             return $null
         }
         if (-not $Replace) {
@@ -559,8 +786,8 @@ function Configure-ClaudeCli($Command) {
     }
 }
 
-# Resolves user, local, and project agent config paths for the selected scope. Cursor and Kiro
-# use the same project/workspace file for both Local and Project scope.
+# Resolves default agent config paths; Cursor, Kiro and OMP alias Local to Project.
+# OMP profiles and alternate configuration-directory environment variables are deliberately ignored.
 function Get-ConfigPaths {
     $homeDir = Get-HomeDir
     if ($Scope -eq 'User') {
@@ -568,6 +795,7 @@ function Get-ConfigPaths {
             Codex  = Join-Path $homeDir '.codex\config.toml'
             Cursor = Join-Path $homeDir '.cursor\mcp.json'
             Kiro   = Join-Path $homeDir '.kiro\settings\mcp.json'
+            Omp    = Join-Path $homeDir '.omp\agent\mcp.json'
         }
     }
     if ($Scope -eq 'Local') {
@@ -575,6 +803,7 @@ function Get-ConfigPaths {
             Codex  = Join-Path $ProjectDir '.codex\config.toml'
             Cursor = Join-Path $ProjectDir '.cursor\mcp.json'
             Kiro   = Join-Path $ProjectDir '.kiro\settings\mcp.json'
+            Omp    = Join-Path $ProjectDir '.omp\mcp.json'
         }
     }
     return [pscustomobject]@{
@@ -582,12 +811,23 @@ function Get-ConfigPaths {
         Claude = Join-Path $ProjectDir '.mcp.json'
         Cursor = Join-Path $ProjectDir '.cursor\mcp.json'
         Kiro   = Join-Path $ProjectDir '.kiro\settings\mcp.json'
+        Omp    = Join-Path $ProjectDir '.omp\mcp.json'
     }
 }
 
 # Configures selected agent files idempotently; caller rolls back any partial failure.
 function Configure-Agents($Command, $EnvVars) {
     $paths = Get-ConfigPaths
+    # Use the write's merge policy before any agent write or non-rollbackable Claude invocation.
+    if ($Script:SelectCursor) {
+        $null = Merge-McpJson $paths.Cursor (New-CursorServerEntry $Command)
+    }
+    if ($Script:SelectKiro) {
+        $null = Merge-McpJson $paths.Kiro (New-KiroServerEntry $Command)
+    }
+    if ($Script:SelectOmp) {
+        $null = Merge-McpJson $paths.Omp (New-CursorServerEntry $Command) $true
+    }
     if ($Script:SelectCodex) {
         Write-FileAtomically (New-CodexConfig $paths.Codex $Command $EnvVars) $paths.Codex $true
     }
@@ -601,13 +841,19 @@ function Configure-Agents($Command, $EnvVars) {
     if ($Script:SelectCursor) {
         $merged = Merge-McpJson $paths.Cursor (New-CursorServerEntry $Command)
         if ($null -ne $merged) {
-            Write-FileAtomically $merged $paths.Cursor $true
+            Write-FileAtomically $merged $paths.Cursor $true $true
         }
     }
     if ($Script:SelectKiro) {
         $merged = Merge-McpJson $paths.Kiro (New-KiroServerEntry $Command)
         if ($null -ne $merged) {
-            Write-FileAtomically $merged $paths.Kiro $true
+            Write-FileAtomically $merged $paths.Kiro $true $true
+        }
+    }
+    if ($Script:SelectOmp) {
+        $merged = Merge-McpJson $paths.Omp (New-CursorServerEntry $Command) $true
+        if ($null -ne $merged) {
+            Write-FileAtomically $merged $paths.Omp $true $true
         }
     }
 }
@@ -681,6 +927,10 @@ function Cleanup-Download {
 }
 
 try {
+    # .NET file APIs use the process directory, which can differ from PowerShell's location.
+    # Resolve before deriving paths; the requested directories need not exist yet.
+    $InstallDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($InstallDir)
+    $ProjectDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ProjectDir)
     if (-not [string]::IsNullOrEmpty($Binary) -and -not (Test-Path -LiteralPath $Binary -PathType Leaf)) {
         Die '-Binary must point to a readable file'
     }
@@ -691,7 +941,7 @@ try {
         if ($NonInteractive) {
             Die '-Agents is required with -NonInteractive'
         }
-        $Agents = Read-Host 'Select coding agents (claude,codex,cursor,kiro / both / all / none)'
+        $Agents = Read-Host 'Select coding agents (claude,codex,cursor,kiro,omp / both / all / none)'
     }
     Normalize-Agents $Agents
     if ($JiraApiVersion -cne 'legacy' -and $JiraApiVersion -cne '10.7') {
@@ -772,7 +1022,7 @@ try {
     $envVars = Get-ResolvedConfigEnv
     Set-PersistedConfigEnv $envVars
 
-    if ($Script:SelectClaude -or $Script:SelectCodex -or $Script:SelectCursor -or $Script:SelectKiro) {
+    if ($Script:SelectClaude -or $Script:SelectCodex -or $Script:SelectCursor -or $Script:SelectKiro -or $Script:SelectOmp) {
         try {
             Configure-Agents $installedBinary $envVars
             Cleanup-Backups
@@ -787,7 +1037,10 @@ try {
     } else {
         Write-Host "installed atlassian-mcp (local binary) to $installedBinary"
     }
-    Write-Host 'restart Claude Code, Codex, or your terminal session to pick up the newly persisted environment variables'
+    Write-Host 'restart Claude Code, Codex, Cursor, Kiro, OMP, or your terminal session to pick up the newly persisted environment variables'
+    if ($Script:SelectOmp) {
+        Warn-OmpDisabled
+    }
     $Script:InstallSucceeded = $true
     Cleanup-Download
 } finally {

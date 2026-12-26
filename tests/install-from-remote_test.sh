@@ -290,6 +290,21 @@ test_binary_override_keeps_config_behavior_and_skips_download() {
   assert_not_contains "$dir/project/.mcp.json" "super-secret-token"
   assert_contains "$dir/install/atlassian-mcp-run" "export JIRA_API_VERSION='legacy'"
   assert_contains "$dir/project/.codex/config.toml" 'JIRA_API_VERSION = "legacy"'
+  local line
+  for line in \
+    'JIRA_BASE_URL = "https://jira.internal.example.com/jira"' \
+    'JIRA_USERNAME = "jira-svc"' \
+    'CONFLUENCE_BASE_URL = "https://confluence.internal.example.com/confluence"' \
+    'CONFLUENCE_USERNAME = "confluence-svc"' \
+    'BITBUCKET_BASE_URL = "https://bitbucket.internal.example.com/bitbucket"' \
+    'BITBUCKET_PROJECT_KEY = "PRJ"' \
+    '# END atlassian-mcp managed block'; do
+    assert_contains "$dir/project/.codex/config.toml" "$line"
+  done
+  # Optional values that were not supplied leave no line behind.
+  for line in JIRA_CA_FILE CONFLUENCE_CA_FILE BITBUCKET_USER_SLUG BITBUCKET_CA_FILE; do
+    assert_not_contains "$dir/project/.codex/config.toml" "$line"
+  done
 }
 
 test_jira_version_and_access_token_config() {
@@ -872,6 +887,435 @@ test_agent_selection_contract() {
     fail "--agents invalid unexpectedly succeeded"
   fi
   assert_contains /tmp/installer-sel-msg.out "must be one of: claude, codex, cursor, kiro"
+
+  require_jq "omp selection cases" || return 0
+  for valid in omp omp,cursor,omp; do
+    run_installer "sel-omp-$valid" \
+      --binary "$REPO_ROOT/go.mod" \
+      --agents "$valid" \
+      --enable-jira \
+      --jira-base-url https://jira.internal.example.com/jira >/tmp/installer-sel-omp.out 2>&1 ||
+      fail "--agents $valid unexpectedly failed: $(cat /tmp/installer-sel-omp.out)"
+  done
+
+  local omp_dir="$TMP_ROOT/sel-omp-omp/project"
+  assert_file "$omp_dir/.omp/mcp.json"
+  local other
+  for other in .codex .mcp.json .cursor .kiro; do
+    [[ ! -e "$omp_dir/$other" ]] || fail "omp alone created $other"
+  done
+  local omp_list_dir="$TMP_ROOT/sel-omp-omp,cursor,omp/project"
+  assert_count "$omp_list_dir/.omp/mcp.json" '"atlassian":' 1
+  assert_file "$omp_list_dir/.cursor/mcp.json"
+  assert_file "$TMP_ROOT/sel-valid-all/project/.omp/mcp.json"
+  [[ ! -e "$both_dir/project/.omp" ]] || fail "both created OMP config"
+  [[ ! -e "$none_dir/project/.omp" ]] || fail "none created OMP config"
+
+  for invalid in omp,all all,omp omp,both omp,none; do
+    if run_installer "sel-omp-invalid-$invalid" \
+      --binary "$REPO_ROOT/go.mod" \
+      --agents "$invalid" \
+      --enable-jira \
+      --jira-base-url https://jira.internal.example.com/jira >/tmp/installer-sel-omp.out 2>&1; then
+      fail "--agents '$invalid' unexpectedly succeeded"
+    fi
+    assert_contains /tmp/installer-sel-omp.out "cannot be combined"
+    [[ ! -e "$TMP_ROOT/sel-omp-invalid-$invalid/install/atlassian-mcp" ]] || fail "--agents '$invalid' installed before validation"
+  done
+
+  grep -E 'must be one of: .*omp' /tmp/installer-sel-msg.out >/dev/null || fail "invalid agent message does not offer omp"
+  bash "$INSTALLER" --help | grep -E -- '--agents .*omp' >/dev/null || fail "--help does not offer omp for --agents"
+}
+
+# Runs one OMP-capable install in the named case directory; later arguments override defaults.
+run_omp_install() {
+  local name="$1"
+  shift
+  run_installer "$name" \
+    --binary "$REPO_ROOT/go.mod" \
+    --enable-jira \
+    --jira-base-url https://jira.internal.example.com/jira \
+    "$@" >"$TMP_ROOT/$name.out" 2>&1
+}
+
+test_omp_scope_and_entry() {
+  require_jq "omp scope and entry" || return 0
+  local scope
+  for scope in user local project; do
+    local name="omp-scope-$scope"
+    local dir="$TMP_ROOT/$name"
+    OMP_PROFILE=work PI_PROFILE=other \
+    PI_CODING_AGENT_DIR="$dir/alt-agent" PI_CONFIG_DIR="$dir/alt-config" \
+    JIRA_SECRET_ENV=super-secret-password BITBUCKET_SECRET_ENV=super-secret-token \
+      run_omp_install "$name" \
+      --scope "$scope" \
+      --agents omp \
+      --jira-username jira-svc \
+      --jira-password-env JIRA_SECRET_ENV \
+      --enable-bitbucket \
+      --bitbucket-base-url https://bitbucket.internal.example.com/bitbucket \
+      --bitbucket-project-key PRJ \
+      --bitbucket-token-env BITBUCKET_SECRET_ENV ||
+      fail "omp --scope $scope unexpectedly failed: $(cat "$TMP_ROOT/$name.out")"
+
+    local cfg other_root
+    if [[ "$scope" == user ]]; then
+      cfg="$dir/home/.omp/agent/mcp.json"
+      other_root="$dir/project/.omp"
+    else
+      cfg="$dir/project/.omp/mcp.json"
+      other_root="$dir/home/.omp"
+    fi
+    assert_file "$cfg"
+    [[ ! -e "$other_root" ]] || fail "omp --scope $scope also wrote $other_root"
+    [[ "$(find "$dir/home" "$dir/project" -type f -path '*/.omp/*')" == "$cfg" ]] || fail "omp --scope $scope wrote more than $cfg"
+    [[ ! -e "$dir/alt-agent" && ! -e "$dir/alt-config" ]] || fail "omp --scope $scope followed a directory override"
+    # shellcheck disable=SC2016 # $command is a jq variable, not a shell expansion.
+    "$JQ_BIN" -e --arg command "$dir/install/atlassian-mcp-run" \
+      '.mcpServers.atlassian == {type: "stdio", command: $command, args: []}' "$cfg" >/dev/null ||
+      fail "omp --scope $scope entry is not the stdio wrapper entry: $(cat "$cfg")"
+    assert_not_contains "$cfg" "super-secret-password"
+    assert_not_contains "$cfg" "super-secret-token"
+  done
+
+  # Relative directories resolve against the shell directory, for Cursor too.
+  local agent
+  for agent in omp cursor; do
+    local rel_name="relative-$agent"
+    local shell_dir="$TMP_ROOT/$rel_name/shell"
+    mkdir -p "$shell_dir"
+    ( cd "$shell_dir" && run_omp_install "$rel_name" --agents "$agent" --install-dir rel-install --project-dir . ) ||
+      fail "relative $agent install failed: $(cat "$TMP_ROOT/$rel_name.out")"
+    assert_file "$shell_dir/rel-install/atlassian-mcp"
+    assert_file "$shell_dir/rel-install/atlassian-mcp-run"
+    # shellcheck disable=SC2016 # $command is a jq variable, not a shell expansion.
+    "$JQ_BIN" -e --arg command "$shell_dir/rel-install/atlassian-mcp-run" \
+      '.mcpServers.atlassian == {type: "stdio", command: $command, args: []}' "$shell_dir/.$agent/mcp.json" >/dev/null ||
+      fail "relative $agent entry does not name the installed wrapper: $(cat "$shell_dir/.$agent/mcp.json")"
+  done
+}
+
+test_omp_merge_and_replace() {
+  require_jq "omp merge and replace" || return 0
+  local name="omp-merge"
+  local dir="$TMP_ROOT/$name"
+  local cfg="$dir/project/.omp/mcp.json"
+  mkdir -p "$dir/project/.omp"
+  cat >"$cfg" <<'JSON'
+{
+  "$schema": "https://example.invalid/mcp-schema.json",
+  "enabledServers": ["other"],
+  "disabledServers": ["muted"],
+  "note": "Đặng Văn – café ✓",
+  "mcpServers": {
+    "other": { "command": "other-server", "args": ["--label", "tiếng Việt", "second", "2025-01-02T03:04:05.000+07:00"] }
+  }
+}
+JSON
+  cp "$cfg" "$dir/original.json"
+  # Everything except the atlassian entry must stay equal to the seeded document.
+  assert_unrelated_preserved() {
+    # shellcheck disable=SC2016 # $original is a jq variable, not a shell expansion.
+    "$JQ_BIN" -e --slurpfile original "$dir/original.json" 'del(.mcpServers.atlassian) == $original[0]' "$cfg" >/dev/null ||
+      fail "omp $1 changed unrelated values: $(cat "$cfg")"
+  }
+
+  run_omp_install "$name" --agents omp || fail "omp insert unexpectedly failed: $(cat "$TMP_ROOT/$name.out")"
+  assert_unrelated_preserved insert
+  assert_contains "$cfg" '"2025-01-02T03:04:05.000+07:00"'
+  cp "$cfg" "$dir/inserted.json"
+
+  # A command that differs only by letter case is a conflict.
+  "$JQ_BIN" '.mcpServers.atlassian.command |= ascii_upcase' "$dir/inserted.json" >"$cfg"
+  cp "$cfg" "$dir/conflict.json"
+  if run_omp_install "$name" --agents omp; then
+    fail "omp conflict without --replace unexpectedly succeeded"
+  fi
+  assert_contains "$TMP_ROOT/$name.out" "use --replace"
+  cmp -s "$cfg" "$dir/conflict.json" || fail "refused omp conflict changed the file"
+
+  run_omp_install "$name" --agents omp --replace || fail "omp replace unexpectedly failed: $(cat "$TMP_ROOT/$name.out")"
+  assert_unrelated_preserved replace
+  assert_contains "$cfg" '"2025-01-02T03:04:05.000+07:00"'
+  # shellcheck disable=SC2016 # $inserted is a jq variable, not a shell expansion.
+  "$JQ_BIN" -e --slurpfile inserted "$dir/inserted.json" '.mcpServers.atlassian == $inserted[0].mcpServers.atlassian' "$cfg" >/dev/null ||
+    fail "omp replace did not restore the wrapper entry"
+
+  # The same entry with another key order and layout is a no-op.
+  "$JQ_BIN" -c '.mcpServers.atlassian |= {args, command, type}' "$dir/inserted.json" >"$cfg"
+  cp "$cfg" "$dir/reordered.json"
+  run_omp_install "$name" --agents omp || fail "omp identical reinstall unexpectedly failed: $(cat "$TMP_ROOT/$name.out")"
+  cmp -s "$cfg" "$dir/reordered.json" || fail "identical omp entry was rewritten"
+
+  # JSON keys are case-sensitive here: differently cased names are other data and survive.
+  name="omp-merge-case"
+  cfg="$TMP_ROOT/$name/project/.omp/mcp.json"
+  mkdir -p "${cfg%/*}"
+  printf '%s\n' '{"McpServers": {"keep": {}}, "mcpServers": {"Atlassian": {"command": "mine", "args": []}}}' >"$cfg"
+  run_omp_install "$name" --agents omp || fail "omp with case-variant keys unexpectedly failed: $(cat "$TMP_ROOT/$name.out")"
+  "$JQ_BIN" -e '.McpServers == {keep: {}} and .mcpServers.Atlassian == {command: "mine", args: []}
+    and .mcpServers.atlassian.type == "stdio" and (.mcpServers | keys | length) == 2' "$cfg" >/dev/null ||
+    fail "omp did not keep the case-variant keys: $(cat "$cfg")"
+}
+
+test_omp_disabled_warning() {
+  require_jq "omp disabled warning" || return 0
+  local scope name dir user_cfg
+  for scope in user local project; do
+    name="omp-warn-$scope"
+    dir="$TMP_ROOT/$name"
+    user_cfg="$dir/home/.omp/agent/mcp.json"
+    mkdir -p "$dir/home/.omp/agent"
+    printf '{"disabledServers": ["other", "atlassian"]}\n' >"$user_cfg"
+    cp "$user_cfg" "$dir/seed.json"
+    local attempt
+    for attempt in first repeat; do
+      run_omp_install "$name" --scope "$scope" --agents omp ||
+        fail "omp --scope $scope $attempt install unexpectedly failed: $(cat "$TMP_ROOT/$name.out")"
+      assert_contains "$TMP_ROOT/$name.out" "/mcp enable atlassian"
+      "$JQ_BIN" -e '.disabledServers == ["other", "atlassian"]' "$user_cfg" >/dev/null || fail "omp --scope $scope changed disabledServers"
+      [[ "$scope" == user ]] || cmp -s "$user_cfg" "$dir/seed.json" || fail "omp --scope $scope changed the user OMP file"
+    done
+  done
+
+  local variant
+  for variant in missing omitted other-only scalar boolean malformed multi-document project-only not-a-number invalid-utf8; do
+    name="omp-warn-silent-$variant"
+    dir="$TMP_ROOT/$name"
+    user_cfg="$dir/home/.omp/agent/mcp.json"
+    mkdir -p "$dir/home/.omp/agent" "$dir/project/.omp"
+    case "$variant" in
+      omitted) printf '{}' >"$user_cfg" ;;
+      other-only) printf '{"disabledServers": ["other"]}' >"$user_cfg" ;;
+      scalar) printf '{"disabledServers": "atlassian"}' >"$user_cfg" ;;
+      boolean) printf '{"disabledServers": [true]}' >"$user_cfg" ;;
+      malformed) printf '{not json "atlassian"' >"$user_cfg" ;;
+      multi-document) printf '{}{"disabledServers": ["atlassian"]}' >"$user_cfg" ;;
+      project-only) printf '{"disabledServers": ["atlassian"]}' >"$dir/project/.omp/mcp.json" ;;
+      # Both list atlassian but are refused as configuration, so the advisory read stays silent.
+      not-a-number) printf '{"disabledServers": ["atlassian"], "note": NaN}' >"$user_cfg" ;;
+      invalid-utf8) printf '{"disabledServers": ["atlassian"], "note": "caf\xe9"}' >"$user_cfg" ;;
+    esac
+    if [[ -e "$user_cfg" ]]; then cp "$user_cfg" "$dir/seed.json"; fi
+    run_omp_install "$name" --agents omp || fail "omp with $variant user list unexpectedly failed: $(cat "$TMP_ROOT/$name.out")"
+    assert_not_contains "$TMP_ROOT/$name.out" "/mcp enable"
+    if [[ -e "$dir/seed.json" ]]; then
+      cmp -s "$user_cfg" "$dir/seed.json" || fail "omp with $variant user list changed the user file"
+    else
+      [[ ! -e "$user_cfg" ]] || fail "omp project scope created the user OMP file"
+    fi
+  done
+
+  # Only string elements name a server; a non-string neighbour does not hide the real one.
+  name="omp-warn-mixed"
+  dir="$TMP_ROOT/$name"
+  user_cfg="$dir/home/.omp/agent/mcp.json"
+  mkdir -p "$dir/home/.omp/agent"
+  printf '{"disabledServers": [true, "atlassian"]}' >"$user_cfg"
+  cp "$user_cfg" "$dir/seed.json"
+  run_omp_install "$name" --agents omp || fail "omp with mixed user list unexpectedly failed: $(cat "$TMP_ROOT/$name.out")"
+  assert_contains "$TMP_ROOT/$name.out" "/mcp enable atlassian"
+  cmp -s "$user_cfg" "$dir/seed.json" || fail "omp with mixed user list changed the user file"
+
+  name="omp-warn-bad-target"
+  dir="$TMP_ROOT/$name"
+  mkdir -p "$dir/home/.omp/agent"
+  printf '{not json "atlassian"' >"$dir/home/.omp/agent/mcp.json"
+  if run_omp_install "$name" --scope user --agents omp; then
+    fail "malformed user OMP target unexpectedly succeeded"
+  fi
+  assert_not_contains "$TMP_ROOT/$name.out" "/mcp enable"
+}
+
+# Puts a `cat` or `cp` on the case PATH that fails only for the file named in the given variable.
+# Permission bits cannot do this under Git Bash or for root.
+fake_read_failure() {
+  mkdir -p "$1"
+  cat >"$1/cat" <<'FAKE_CAT'
+#!/usr/bin/env bash
+for arg in "$@"; do
+  if [[ "$arg" == "${FAKE_READ_FAIL:-}" ]]; then
+    echo "cat: $arg: Permission denied" >&2
+    exit 1
+  fi
+done
+exec /bin/cat "$@"
+FAKE_CAT
+  chmod +x "$1/cat"
+}
+
+fake_copy_failure() {
+  mkdir -p "$1"
+  # The failing copy leaves a truncated destination behind, as a full disk would.
+  cat >"$1/cp" <<'FAKE_CP'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "${FAKE_COPY_FAIL:-}" ]]; then
+  printf 'partial' >"$2"
+  echo "cp: $1: simulated copy failure" >&2
+  exit 1
+fi
+exec /bin/cp "$@"
+FAKE_CP
+  chmod +x "$1/cp"
+}
+
+# Lists every home and project path with file checksums so writes, removals and residue all show.
+snapshot_agent_configs() {
+  (cd "$1" && find home project | LC_ALL=C sort && find home project -type f -exec sha256sum {} + | LC_ALL=C sort)
+}
+
+test_json_preflight_before_claude() {
+  require_jq "json preflight before claude" || return 0
+  local -a failures=()
+  local row agents target variant scope
+  local -a rows=()
+  for target in cursor kiro omp; do
+    for scope in user local; do
+      rows+=("$target malformed $scope" "$target conflict $scope")
+    done
+    rows+=("$target root-array user" "$target servers-array local" "$target directory user")
+    rows+=("$target multi-document local" "$target unreadable local" "$target unreadable user")
+    # Extensions that permissive readers accept but JSON does not.
+    rows+=("$target unquoted-key user" "$target single-quotes local" "$target trailing-comma user" "$target comment local")
+    rows+=("$target nan user" "$target infinity local" "$target leading-zero user")
+    rows+=("$target plus-sign local" "$target bare-fraction user" "$target trailing-dot local")
+    # A Windows-1252 byte in an unrelated value.
+    rows+=("$target invalid-utf8 user")
+    # Encodings above U+10FFFF: a four-byte value and a five-byte form.
+    rows+=("$target above-unicode user" "$target five-byte user")
+    # A raw NUL byte after an otherwise valid document.
+    rows+=("$target nul user")
+  done
+
+  for row in "${rows[@]}"; do
+    read -r target variant scope <<<"$row"
+    case "$target" in
+      cursor) agents="claude,codex,cursor" ;;
+      kiro) agents="claude,codex,cursor,kiro" ;;
+      omp) agents="all" ;;
+    esac
+    local name="preflight-$target-$variant-$scope"
+    local dir="$TMP_ROOT/$name"
+    local root="$dir/project"
+    [[ "$scope" != user ]] || root="$dir/home"
+    local cfg
+    case "$target" in
+      cursor) cfg="$root/.cursor/mcp.json" ;;
+      kiro) cfg="$root/.kiro/settings/mcp.json" ;;
+      omp)
+        cfg="$root/.omp/mcp.json"
+        [[ "$scope" != user ]] || cfg="$root/.omp/agent/mcp.json"
+        ;;
+    esac
+    mkdir -p "$dir/home" "$dir/project" "$root/.codex" "${cfg%/*}"
+    printf 'original codex config\n' >"$root/.codex/config.toml"
+    if [[ "$target" != cursor ]]; then
+      mkdir -p "$root/.cursor"
+      printf '{"mcpServers": {"keep": {"command": "keep-me"}}}\n' >"$root/.cursor/mcp.json"
+    fi
+    case "$variant" in
+      malformed) printf '{not json' >"$cfg" ;;
+      conflict) printf '{"mcpServers": {"atlassian": {"command": "somewhere-else", "args": []}}}\n' >"$cfg" ;;
+      root-array) printf '[]' >"$cfg" ;;
+      servers-array) printf '{"mcpServers": []}' >"$cfg" ;;
+      directory) mkdir -p "$cfg" ;;
+      unquoted-key) printf '{mcpServers: {}, "note": "keep"}' >"$cfg" ;;
+      single-quotes) printf "{'mcpServers': {}, 'note': 'keep'}" >"$cfg" ;;
+      trailing-comma) printf '{"mcpServers": {}, "note": "keep",}' >"$cfg" ;;
+      comment) printf '{"mcpServers": {} /* keep */}' >"$cfg" ;;
+      nan) printf '{"mcpServers": {}, "note": NaN}' >"$cfg" ;;
+      infinity) printf '{"mcpServers": {}, "note": Infinity}' >"$cfg" ;;
+      leading-zero) printf '{"mcpServers": {}, "note": 01}' >"$cfg" ;;
+      plus-sign) printf '{"mcpServers": {}, "note": +1}' >"$cfg" ;;
+      bare-fraction) printf '{"mcpServers": {}, "note": .5}' >"$cfg" ;;
+      trailing-dot) printf '{"mcpServers": {}, "note": 1.}' >"$cfg" ;;
+      nul) printf '{}\0' >"$cfg" ;;
+      invalid-utf8) printf '{"mcpServers": {"keep": {"command": "keep-me", "args": ["caf\xe9"]}}}' >"$cfg" ;;
+      above-unicode) printf '{"mcpServers": {}, "note": "\xf4\x90\x80\x80"}' >"$cfg" ;;
+      five-byte) printf '{"mcpServers": {}, "note": "\xf8\x88\x80\x80\x80"}' >"$cfg" ;;
+      # The conflict sits in the first document, hidden behind an empty second one.
+      multi-document) printf '{"mcpServers": {"atlassian": {"command": "somewhere-else", "args": []}}}\n{}\n' >"$cfg" ;;
+      unreadable)
+        printf '{"mcpServers": {"keep": {"command": "keep-me"}}}\n' >"$cfg"
+        fake_read_failure "$dir/bin"
+        ;;
+    esac
+    local before unreadable=""
+    before="$(snapshot_agent_configs "$dir")"
+    [[ "$variant" != unreadable ]] || unreadable="$cfg"
+
+    if FAKE_READ_FAIL="$unreadable" run_omp_install "$name" --scope "$scope" --agents "$agents"; then
+      failures+=("$row: succeeded")
+      grep -q '^claude ' "$dir/commands.log" 2>/dev/null && failures+=("$row: claude was called")
+      [[ "$(snapshot_agent_configs "$dir")" == "$before" ]] || failures+=("$row: agent configs changed")
+      continue
+    fi
+    grep -F -- ".$target" "$TMP_ROOT/$name.out" >/dev/null || failures+=("$row: error does not name the $target target")
+    local reason=""
+    case "$variant" in
+      nan | infinity | leading-zero | plus-sign | bare-fraction | trailing-dot | nul) reason="is not valid JSON" ;;
+      invalid-utf8 | above-unicode | five-byte) reason="is not valid UTF-8" ;;
+    esac
+    [[ -z "$reason" ]] || grep -F -- "$reason" "$TMP_ROOT/$name.out" >/dev/null || failures+=("$row: error does not say $reason")
+    if grep -q '^claude ' "$dir/commands.log" 2>/dev/null; then
+      failures+=("$row: claude was called")
+    fi
+    [[ "$(snapshot_agent_configs "$dir")" == "$before" ]] || failures+=("$row: agent configs changed")
+  done
+
+  # The preflight must still accept every valid JSON construct, saved with a BOM and CRLF.
+  local accepted="$TMP_ROOT/preflight-accepted"
+  local -a configs=("$accepted/project/.cursor/mcp.json" "$accepted/project/.kiro/settings/mcp.json" "$accepted/project/.omp/mcp.json")
+  mkdir -p "$accepted/project/.cursor" "$accepted/project/.kiro/settings" "$accepted/project/.omp"
+  cat >"$accepted/original.json" <<'JSON'
+{
+	"emptyObject": {}, "emptyArray": [],
+	"nested": {"a": [{}, [], [[]], {"b": {"c": [1, {"d": null}]}}]},
+	"escapes": "q\" b\\ s\/ \b\f\n\r\t \u0000 \u00e9 \u2713 \ud83d\ude00",
+	"numbers": [0, -1, 10.5, 1e2, 1.5e+300, 2E-3, -1.25E-7, 12345678901234567890],
+	"flags": [true, false, null],
+	"lookalikes": {"NaN": ["NaN", "Infinity", "01", "+1", ".5", "1."], "+1": "a \" NaN , 01 \\", "after": "[.5] {1.} : Infinity"},
+	"text": "Đặng café ✓",
+	"replacement": "a�b",
+	"mcpServers": {"other": {"command": "other-server"}}
+}
+JSON
+  local config
+  for config in "${configs[@]}"; do
+    { printf '\xef\xbb\xbf'; sed 's/\r*$/\r/' "$accepted/original.json"; } >"$config"
+  done
+  if run_omp_install preflight-accepted --scope local --agents all; then
+    for config in "${configs[@]}"; do
+      # shellcheck disable=SC2016 # $original is a jq variable, not a shell expansion.
+      "$JQ_BIN" -e --slurpfile original "$accepted/original.json" \
+        '(.mcpServers | has("atlassian")) and del(.mcpServers.atlassian) == $original[0]' "$config" >/dev/null ||
+        failures+=("accepted document: entry missing or unrelated values changed in $config")
+    done
+  else
+    failures+=("accepted document: $(cat "$accepted.out")")
+  fi
+
+  # A two-byte character split across byte 4095, a read-buffer edge, is still valid UTF-8,
+  # and so is U+10FFFF, the highest code point.
+  local filler boundary="$TMP_ROOT/preflight-boundary/project/.omp/mcp.json"
+  printf -v filler '%4088s' ''
+  filler="${filler// /a}"
+  mkdir -p "${boundary%/*}"
+  printf '{"x":"%s\xc3\xa9","max":"\xf4\x8f\xbf\xbf"}' "$filler" >"$boundary"
+  if run_omp_install preflight-boundary --scope local --agents omp; then
+    LC_ALL=C grep -F -- "\"x\": \"$filler"$'\xc3\xa9"' "$boundary" >/dev/null ||
+      failures+=("buffer-boundary character: text did not survive the merge")
+    LC_ALL=C grep -F -- $'"max": "\xf4\x8f\xbf\xbf"' "$boundary" >/dev/null ||
+      failures+=("highest code point: text did not survive the merge")
+    grep -F '"atlassian"' "$boundary" >/dev/null || failures+=("buffer-boundary character: entry missing")
+  else
+    failures+=("buffer-boundary character: $(cat "$TMP_ROOT/preflight-boundary.out")")
+  fi
+
+  if [[ "${#failures[@]}" -gt 0 ]]; then
+    printf '  %s\n' "${failures[@]}" >&2
+    fail "json preflight: ${#failures[@]} violations across ${#rows[@]} rows"
+  fi
 }
 
 test_cursor_config_paths_and_scope_mapping() {
@@ -1050,6 +1494,9 @@ test_cursor_command_escaping() {
   make_fakes "$dir/bin"
   cp "$JQ_BIN" "$dir/bin/jq"
   chmod +x "$dir/bin/jq"
+  # Git Bash rewrites POSIX paths passed to a native jq.exe, turning this backslash into a slash;
+  # exclude the install directory from that conversion (ignored elsewhere).
+  MSYS2_ARG_CONV_EXCL="$install_dir" \
   FAKE_LOG="$dir/commands.log" HOME="$dir/home" PATH="$dir/bin:/usr/bin:/bin" \
     bash "$INSTALLER" \
       --binary "$REPO_ROOT/go.mod" \
@@ -1282,6 +1729,24 @@ test_multi_agent_failure_rolls_back_prior_writes() {
   [[ "$(cat "$all_dir/project/.cursor/mcp.json")" == '{"mcpServers": {"keep": {"command": "keep-me"}}}' ]] || fail "Cursor config was not restored after all rollback"
   leftover="$(find "$all_dir/project" -name '*.bak.*' -o -name '*.tmp.*' 2>/dev/null)"
   [[ -z "$leftover" ]] || fail "leftover backup/tmp files after all rollback: $leftover"
+
+  # A backup copy that fails must stop the install: the original survives, the partial backup is
+  # never restored over it, and the earlier Cursor write is rolled back.
+  local copy_name="rollback-backup-copy"
+  local copy_dir="$TMP_ROOT/$copy_name"
+  mkdir -p "$copy_dir/project/.cursor" "$copy_dir/project/.omp"
+  printf '{"mcpServers": {"keep": {"command": "keep-me"}}}\n' >"$copy_dir/project/.cursor/mcp.json"
+  printf '{"note": "only copy", "mcpServers": {}}\n' >"$copy_dir/project/.omp/mcp.json"
+  cp "$copy_dir/project/.cursor/mcp.json" "$copy_dir/cursor.seed"
+  cp "$copy_dir/project/.omp/mcp.json" "$copy_dir/omp.seed"
+  fake_copy_failure "$copy_dir/bin"
+  if FAKE_COPY_FAIL="$copy_dir/project/.omp/mcp.json" run_omp_install "$copy_name" --agents cursor,omp; then
+    fail "failed backup copy unexpectedly succeeded; OMP config is now: $(cat "$copy_dir/project/.omp/mcp.json")"
+  fi
+  cmp -s "$copy_dir/project/.omp/mcp.json" "$copy_dir/omp.seed" || fail "failed backup copy lost the original OMP config"
+  cmp -s "$copy_dir/project/.cursor/mcp.json" "$copy_dir/cursor.seed" || fail "Cursor config was not restored after the failed backup copy"
+  leftover="$(find "$copy_dir/project" -name '*.bak.*' -o -name '*.tmp.*' 2>/dev/null)"
+  [[ -z "$leftover" ]] || fail "leftover backup/tmp files after failed backup copy: $leftover"
 }
 
 test_dry_run_all_creates_no_cursor_or_kiro_config() {
@@ -1306,6 +1771,7 @@ test_dry_run_all_creates_no_cursor_or_kiro_config() {
   [[ ! -e "$dir/project/.cursor" ]] || fail "dry-run created Cursor config"
   [[ ! -e "$dir/project/.kiro" ]] || fail "dry-run created Kiro config"
   [[ ! -e "$dir/project/.codex" ]] || fail "dry-run created Codex config"
+  [[ ! -e "$dir/project/.omp" ]] || fail "dry-run created OMP config"
   [[ ! -e "$dir/install/atlassian-mcp" ]] || fail "dry-run installed binary"
 }
 
@@ -1375,7 +1841,7 @@ test_cursor_only_install_skips_claude_and_codex() {
   assert_not_contains "$dir/commands.log" "claude mcp"
 }
 
-test_jq_required_only_for_cursor_or_kiro() {
+test_jq_required_for_json_agents() {
   # When jq is already absent from the host PATH (JQ_BIN empty), the normal fake PATH
   # ($dir/bin:/usr/bin:/bin) is naturally jq-less, so no restricted PATH is needed. The
   # restricted-PATH construction (make_fakes_without_jq + PATH="$dir/bin") is only required on
@@ -1435,6 +1901,34 @@ test_jq_required_only_for_cursor_or_kiro() {
     fail "both without jq unexpectedly failed: $(cat /tmp/installer-jq-ok.out)"
   assert_file "$ok_dir/project/.codex/config.toml"
   assert_file "$ok_dir/project/.mcp.json"
+
+  # OMP merges JSON too, so it fails the same way before any install side effect.
+  local omp_dir="$TMP_ROOT/jq-missing-omp"
+  mkdir -p "$omp_dir/home" "$omp_dir/install" "$omp_dir/project"
+  local omp_path
+  if [[ "$use_restricted" == "yes" ]]; then
+    make_fakes_without_jq "$omp_dir/bin"
+    omp_path="$omp_dir/bin"
+  else
+    make_fakes "$omp_dir/bin"
+    omp_path="$omp_dir/bin:/usr/bin:/bin"
+  fi
+  if FAKE_LOG="$omp_dir/commands.log" HOME="$omp_dir/home" PATH="$omp_path" \
+    bash "$INSTALLER" \
+      --binary "$REPO_ROOT/go.mod" \
+      --install-dir "$omp_dir/install" \
+      --project-dir "$omp_dir/project" \
+      --scope project \
+      --agents omp \
+      --enable-jira \
+      --jira-base-url https://jira.internal.example.com/jira \
+      --non-interactive >/tmp/installer-jq-omp.out 2>&1; then
+    fail "omp without jq unexpectedly succeeded"
+  fi
+  assert_contains /tmp/installer-jq-omp.out "jq is required"
+  grep -i -- 'omp' /tmp/installer-jq-omp.out >/dev/null || fail "missing jq message does not name omp: $(cat /tmp/installer-jq-omp.out)"
+  [[ ! -e "$omp_dir/install/atlassian-mcp" && ! -e "$omp_dir/install/atlassian-mcp-run" ]] || fail "missing jq still installed the binary or wrapper"
+  [[ ! -e "$omp_dir/project/.omp" ]] || fail "missing jq still wrote OMP config"
 }
 
 test_final_paths_and_readme_bootstrap_contract() {
@@ -1480,7 +1974,11 @@ for test_name in \
   test_dry_run_all_creates_no_cursor_or_kiro_config \
   test_cursor_and_kiro_configs_contain_no_secrets \
   test_cursor_only_install_skips_claude_and_codex \
-  test_jq_required_only_for_cursor_or_kiro \
+  test_jq_required_for_json_agents \
+  test_omp_scope_and_entry \
+  test_omp_merge_and_replace \
+  test_omp_disabled_warning \
+  test_json_preflight_before_claude \
   test_final_paths_and_readme_bootstrap_contract
 do
   if [[ -n "${TEST_FILTER:-}" && "$test_name" != "$TEST_FILTER" ]]; then

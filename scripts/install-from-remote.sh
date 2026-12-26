@@ -23,7 +23,7 @@ Usage: scripts/install-from-remote.sh [options]
 
 Installs atlassian-mcp from the published GitHub release binary or a prebuilt
 local binary, then writes non-secret wrapper and agent configuration for
-Claude Code, Codex, Cursor, and/or Kiro.
+Claude Code, Codex, Cursor, Kiro, and/or OMP.
 
 Required source:
   --binary FILE_PATH                   install a local binary instead of downloading a release
@@ -31,8 +31,9 @@ Required source:
 Common options:
   --release-tag TAG                    exact release tag to install; default: latest stable release
   --install-dir DIRECTORY              default: $HOME/.local/bin
-  --agents claude|codex|cursor|kiro    comma-separated combinations allowed;
-                                      both = claude+codex, all = all four,
+  --agents claude|codex|cursor|kiro|omp
+                                      comma-separated combinations allowed;
+                                      both = claude+codex, all = all five,
                                       none = no agent registration;
                                       interactive when omitted unless --non-interactive
   --scope local|project|user           default: user
@@ -62,7 +63,7 @@ Common options:
   --dry-run
   --replace                            replace managed Claude project config or a
                                       conflicting mcpServers.atlassian entry in
-                                      Cursor/Kiro JSON
+                                      Cursor/Kiro/OMP JSON
   --non-interactive
 USAGE
 }
@@ -116,7 +117,7 @@ env_value_is_nonblank() {
 # Reads the agent target only from the controlling terminal so piped installer source is never consumed as user input.
 prompt_agents() {
   exec 3<>/dev/tty || die "--agents requires a terminal when omitted; pass --agents for piped or non-interactive installs"
-  printf 'Select coding agents (claude,codex,cursor,kiro / both / all / none): ' >&3
+  printf 'Select coding agents (claude,codex,cursor,kiro,omp / both / all / none): ' >&3
   read -r agents <&3 || {
     exec 3>&-
     die "--agents requires a terminal when omitted; pass --agents for piped or non-interactive installs"
@@ -129,10 +130,11 @@ select_claude="no"
 select_codex="no"
 select_cursor="no"
 select_kiro="no"
+select_omp="no"
 
-# Normalizes the --agents expression into the four selection flags. Accepts canonical lowercase
+# Normalizes the --agents expression into the five selection flags. Accepts canonical lowercase
 # names, comma-separated combinations (repeated names are deduplicated), and the standalone
-# aliases both (claude+codex), all (claude+codex+cursor+kiro), and none.
+# aliases both (claude+codex), all (claude+codex+cursor+kiro+omp), and none.
 normalize_agents() {
   local raw="$1" name rest
   local -a names=()
@@ -140,6 +142,7 @@ normalize_agents() {
   select_codex="no"
   select_cursor="no"
   select_kiro="no"
+  select_omp="no"
   rest="$raw"
   while [[ "$rest" == *,* ]]; do
     names+=("${rest%%,*}")
@@ -159,6 +162,7 @@ normalize_agents() {
       select_codex="yes"
       select_cursor="yes"
       select_kiro="yes"
+      select_omp="yes"
       return 0
       ;;
     none)
@@ -172,9 +176,10 @@ normalize_agents() {
       codex) select_codex="yes" ;;
       cursor) select_cursor="yes" ;;
       kiro) select_kiro="yes" ;;
+      omp) select_omp="yes" ;;
       both|all|none) die "$name cannot be combined with other agent names" ;;
       "") die "--agents must not contain empty names" ;;
-      *) die "--agents name '$name' must be one of: claude, codex, cursor, kiro (or the aliases both, all, none)" ;;
+      *) die "--agents name '$name' must be one of: claude, codex, cursor, kiro, omp (or the aliases both, all, none)" ;;
     esac
   done
 }
@@ -183,16 +188,22 @@ normalize_agents() {
 backup_config() {
   local path="$1"
   local backup="${path}.bak.$$"
+  local exists="no"
+  if [[ -e "$path" ]]; then
+    if ! cp "$path" "$backup"; then
+      rm -f "$backup"
+      echo "failed to back up config at $path" >&2
+      return 1
+    fi
+    exists="yes"
+  else
+    mkdir -p "$(dirname "$path")" || return 1
+    : >"$backup" || return 1
+  fi
+  # Rollback must never restore a failed or partial backup over the original.
   BACKUP_PATHS+=("$path")
   BACKUP_FILES+=("$backup")
-  if [[ -e "$path" ]]; then
-    BACKUP_EXISTS+=("yes")
-    cp "$path" "$backup"
-  else
-    BACKUP_EXISTS+=("no")
-    mkdir -p "$(dirname "$path")"
-    : >"$backup"
-  fi
+  BACKUP_EXISTS+=("$exists")
 }
 
 # Restores every backed-up agent config in reverse write order after a partial config failure.
@@ -221,11 +232,12 @@ atomic_copy() {
   local to="$2"
   local dir
   dir="$(dirname "$to")"
-  mkdir -p "$dir"
+  mkdir -p "$dir" || return 1
   local tmp="${to}.tmp.$$"
-  cp "$from" "$tmp"
-  chmod +x "$tmp"
-  mv "$tmp" "$to"
+  if ! cp "$from" "$tmp" || ! chmod +x "$tmp" || ! mv "$tmp" "$to"; then
+    rm -f "$tmp"
+    return 1
+  fi
 }
 
 # Writes generated files atomically, optionally taking a rollback backup for agent configuration.
@@ -234,8 +246,10 @@ write_file_atomically() {
   local to="$2"
   local backup="${3:-no}"
   [[ -d "$to" ]] && return 1
-  [[ "$backup" == "yes" ]] && backup_config "$to"
-  atomic_copy "$content" "$to"
+  if [[ "$backup" == "yes" ]]; then
+    backup_config "$to" || return 1
+  fi
+  atomic_copy "$content" "$to" || return 1
 }
 
 # Generates the runtime wrapper with approved non-secret module config and no credential values.
@@ -321,32 +335,40 @@ write_wrapper() {
 # it -- Codex gives it none). Callers must have already validated that each resolved
 # secret is available before calling this; see the top-level validation block.
 codex_env_lines() {
-  echo "ATLASSIAN_TLS_VERIFY = \"$(toml_string "$atlassian_tls_verify")\""
+  echo "ATLASSIAN_TLS_VERIFY = \"$(toml_string "$atlassian_tls_verify")\"" || return 1
   if [[ "$enable_jira" == "yes" ]]; then
-    echo "JIRA_BASE_URL = \"$(toml_string "$jira_base_url")\""
-    echo "JIRA_API_VERSION = \"$(toml_string "$jira_api_version")\""
+    echo "JIRA_BASE_URL = \"$(toml_string "$jira_base_url")\"" || return 1
+    echo "JIRA_API_VERSION = \"$(toml_string "$jira_api_version")\"" || return 1
   fi
-  [[ -n "$jira_ca_file" ]] && echo "JIRA_CA_FILE = \"$(toml_string "$jira_ca_file")\""
+  if [[ -n "$jira_ca_file" ]]; then
+    echo "JIRA_CA_FILE = \"$(toml_string "$jira_ca_file")\"" || return 1
+  fi
   if [[ "$enable_jira" == "yes" && "$jira_api_version" == "10.7" ]]; then
-    echo "JIRA_ACCESS_TOKEN = \"$(toml_string "${!jira_access_token_env}")\""
+    echo "JIRA_ACCESS_TOKEN = \"$(toml_string "${!jira_access_token_env}")\"" || return 1
   elif [[ -n "$jira_username" ]]; then
-    echo "JIRA_USERNAME = \"$(toml_string "$jira_username")\""
-    echo "JIRA_PASSWORD = \"$(toml_string "${!jira_password_env}")\""
+    echo "JIRA_USERNAME = \"$(toml_string "$jira_username")\"" || return 1
+    echo "JIRA_PASSWORD = \"$(toml_string "${!jira_password_env}")\"" || return 1
   fi
   if [[ "$enable_confluence" == "yes" ]]; then
-    echo "CONFLUENCE_BASE_URL = \"$(toml_string "$confluence_base_url")\""
+    echo "CONFLUENCE_BASE_URL = \"$(toml_string "$confluence_base_url")\"" || return 1
   fi
-  [[ -n "$confluence_ca_file" ]] && echo "CONFLUENCE_CA_FILE = \"$(toml_string "$confluence_ca_file")\""
+  if [[ -n "$confluence_ca_file" ]]; then
+    echo "CONFLUENCE_CA_FILE = \"$(toml_string "$confluence_ca_file")\"" || return 1
+  fi
   if [[ -n "$confluence_username" ]]; then
-    echo "CONFLUENCE_USERNAME = \"$(toml_string "$confluence_username")\""
-    echo "CONFLUENCE_PASSWORD = \"$(toml_string "${!confluence_password_env}")\""
+    echo "CONFLUENCE_USERNAME = \"$(toml_string "$confluence_username")\"" || return 1
+    echo "CONFLUENCE_PASSWORD = \"$(toml_string "${!confluence_password_env}")\"" || return 1
   fi
   if [[ "$enable_bitbucket" == "yes" ]]; then
-    echo "BITBUCKET_BASE_URL = \"$(toml_string "$bitbucket_base_url")\""
-    echo "BITBUCKET_PROJECT_KEY = \"$(toml_string "$bitbucket_project_key")\""
-    [[ -n "$bitbucket_user_slug" ]] && echo "BITBUCKET_USER_SLUG = \"$(toml_string "$bitbucket_user_slug")\""
-    [[ -n "$bitbucket_ca_file" ]] && echo "BITBUCKET_CA_FILE = \"$(toml_string "$bitbucket_ca_file")\""
-    echo "BITBUCKET_BEARER_TOKEN = \"$(toml_string "${!bitbucket_token_env}")\""
+    echo "BITBUCKET_BASE_URL = \"$(toml_string "$bitbucket_base_url")\"" || return 1
+    echo "BITBUCKET_PROJECT_KEY = \"$(toml_string "$bitbucket_project_key")\"" || return 1
+    if [[ -n "$bitbucket_user_slug" ]]; then
+      echo "BITBUCKET_USER_SLUG = \"$(toml_string "$bitbucket_user_slug")\"" || return 1
+    fi
+    if [[ -n "$bitbucket_ca_file" ]]; then
+      echo "BITBUCKET_CA_FILE = \"$(toml_string "$bitbucket_ca_file")\"" || return 1
+    fi
+    echo "BITBUCKET_BEARER_TOKEN = \"$(toml_string "${!bitbucket_token_env}")\"" || return 1
   fi
 }
 
@@ -359,24 +381,29 @@ managed_codex_config() {
   local path="$1"
   local command="$2"
   local body
-  body="$(mktemp)"
+  body="$(mktemp)" || return 1
   if [[ -f "$path" ]]; then
-    awk "/# BEGIN ${MARKER}/{skip=1; next} /# END ${MARKER}/{skip=0; next} !skip{print}" "$path" >"$body"
-  fi
-  {
-    cat "$body"
-    echo "# BEGIN ${MARKER}"
-    echo "[mcp_servers.atlassian]"
-    echo "command = \"$(toml_string "$command")\""
-    echo "args = []"
-    local env_lines
-    env_lines="$(codex_env_lines)"
-    if [[ -n "$env_lines" ]]; then
-      echo "[mcp_servers.atlassian.env]"
-      printf '%s\n' "$env_lines"
+    if ! awk "/# BEGIN ${MARKER}/{skip=1; next} /# END ${MARKER}/{skip=0; next} !skip{print}" "$path" >"$body"; then
+      rm -f "$body"
+      die "could not read existing config at $path"
     fi
-    echo "# END ${MARKER}"
-  } >"${body}.next"
+  fi
+  # configure_agents runs under `if !`, so errexit cannot guard these writes.
+  {
+    cat "$body" || return 1
+    echo "# BEGIN ${MARKER}" || return 1
+    echo "[mcp_servers.atlassian]" || return 1
+    echo "command = \"$(toml_string "$command")\"" || return 1
+    echo "args = []" || return 1
+    local env_lines
+    env_lines="$(codex_env_lines)" || return 1
+    if [[ -n "$env_lines" ]]; then
+      echo "[mcp_servers.atlassian.env]" || return 1
+      printf '%s\n' "$env_lines" || return 1
+    fi
+    echo "# END ${MARKER}" || return 1
+  } >"${body}.next" || return 1
+  rm -f "$body"
   echo "${body}.next"
 }
 
@@ -386,11 +413,11 @@ managed_claude_config() {
   local path="$1"
   local command="$2"
   local body
-  body="$(mktemp)"
+  body="$(mktemp)" || return 1
   if [[ -e "$path" && "$replace" != "yes" ]] && ! grep -F "atlassian-mcp managed by install-from-remote.sh" "$path" >/dev/null 2>&1; then
     die "refusing to replace unmanaged Claude config at $path; use --replace"
   fi
-  cat >"$body" <<JSON
+  cat >"$body" <<JSON || return 1
 {
   "_comment": "atlassian-mcp managed by install-from-remote.sh",
   "mcpServers": {
@@ -403,7 +430,23 @@ JSON
   echo "$body"
 }
 
-# Merges the atlassian entry into a JSON-backed agent config (Cursor/Kiro), preserving unrelated
+# jq replaces invalid bytes and accepts NUL bytes and non-JSON numbers, so check all three first.
+validate_config_json_file() {
+  local path="$1"
+  local bad
+  command -v iconv >/dev/null 2>&1 || die "iconv is required to check existing config at $path"
+  # UTF-16LE cannot represent values above U+10FFFF, unlike glibc's UTF-8 output.
+  iconv -f UTF-8 -t UTF-16LE "$path" >/dev/null 2>&1 || die "existing config at $path is not valid UTF-8 or could not be checked"
+  LC_ALL=C tr -d '\000' <"$path" | cmp -s - "$path" || die "existing config at $path is not valid JSON or could not be checked"
+  # Remove strings so every remaining token must be a JSON scalar.
+  # grep status 1 means nothing was found; any other failure must not look like success.
+  bad="$(LC_ALL=C sed -E '1s/^\xef\xbb\xbf//; s/"([^"\\]|\\.)*"/ /g' "$path" | LC_ALL=C tr '[]{},:\t\r ' '\n' |
+    { LC_ALL=C grep -Ev '^(null|true|false|-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?)?$' || [[ $? -eq 1 ]]; })" ||
+    die "could not check existing config at $path"
+  [[ -z "$bad" ]] || die "existing config at $path is not valid JSON"
+}
+
+# Merges the atlassian entry into a JSON-backed agent config (Cursor/Kiro/OMP), preserving unrelated
 # root keys and unrelated mcpServers entries. Prints the merged JSON on stdout. Exits the
 # subshell with 1 (via die) on malformed input or an unaccepted conflict; returns 2 when the
 # existing entry is already identical, which callers treat as an idempotent no-op.
@@ -413,12 +456,14 @@ merge_mcp_json() {
   local existing
   [[ -d "$path" ]] && die "refusing to replace directory config at $path"
   if [[ -f "$path" ]]; then
-    existing="$(cat "$path")"
+    existing="$(cat "$path")" || die "could not read existing config at $path"
+    validate_config_json_file "$path"
     # A whitespace-only file carries no content to preserve; treat it like a missing config.
-    if [[ -z "${existing//[[:space:]]/}" ]]; then
+    if [[ "$existing" != *[![:space:]]* ]]; then
       existing="{}"
     else
-      printf '%s' "$existing" | jq -e . >/dev/null 2>&1 || die "existing config at $path is not valid JSON"
+      jq -se 'length == 1' "$path" >/dev/null 2>&1 ||
+        die "existing config at $path must contain exactly one valid JSON document"
     fi
   else
     existing="{}"
@@ -446,29 +491,22 @@ configure_json_agent() {
     return 0
   fi
   [[ "$rc" -eq 0 ]] || return 1
-  content="$(mktemp)"
-  printf '%s\n' "$merged" >"$content"
-  write_file_atomically "$content" "$path" yes || return 1
+  content="$(mktemp)" || return 1
+  if ! printf '%s\n' "$merged" >"$content" || ! write_file_atomically "$content" "$path" yes; then
+    rm -f "$content"
+    return 1
+  fi
   rm -f "$content"
 }
 
-# Builds the Cursor MCP server entry and merges it into the Cursor config. Command is the wrapper:
-# it already carries the non-secret runtime config and resolves credential env indirection at
-# runtime, so no resolved secret values are written into Cursor's JSON.
-configure_cursor() {
-  local command="$1"
-  local entry
-  entry="$(jq -cn --arg command "$command" '{type: "stdio", command: $command, args: []}')" || return 1
-  configure_json_agent "$cursor_config" "$entry"
-}
-
-# Builds the Kiro MCP server entry and merges it into the Kiro config. Same command policy as
-# Cursor; autoApprove is deliberately not set so Kiro keeps its default per-tool approval.
-configure_kiro() {
-  local command="$1"
-  local entry
-  entry="$(jq -cn --arg command "$command" '{command: $command, args: [], disabled: false}')" || return 1
-  configure_json_agent "$kiro_config" "$entry"
+# The user disable list applies at every scope; advisory read failures must not fail an install.
+warn_omp_disabled() {
+  (validate_config_json_file "$HOME/.omp/agent/mcp.json") >/dev/null 2>&1 || return 0
+  if jq -se 'if length == 1 then (.[0] | if type == "object" and (.disabledServers | type == "array")
+    then any(.disabledServers[]; . == "atlassian") else false end) else false end' \
+    "$HOME/.omp/agent/mcp.json" >/dev/null 2>&1; then
+    echo "warning: OMP has atlassian disabled; run /mcp enable atlassian to enable it" >&2
+  fi
 }
 
 # Ensures the Claude Code CLI is present before it is used to register the atlassian MCP server.
@@ -491,25 +529,28 @@ configure_claude_cli() {
     echo "warning: could not verify atlassian MCP registration via claude mcp get" >&2
 }
 
-# Resolves user, local, and project config targets for the selected coding agents. Cursor and
-# Kiro use the same project/workspace file for both local and project scope.
+# Resolves user, local, and project config targets. Cursor, Kiro and OMP use the same
+# project/workspace file for both local and project scope; OMP profiles are deliberately ignored.
 config_paths() {
   case "$scope" in
     user)
       codex_config="$HOME/.codex/config.toml"
       cursor_config="$HOME/.cursor/mcp.json"
       kiro_config="$HOME/.kiro/settings/mcp.json"
+      omp_config="$HOME/.omp/agent/mcp.json"
       ;;
     local)
       codex_config="$project_dir/.codex/config.toml"
       cursor_config="$project_dir/.cursor/mcp.json"
       kiro_config="$project_dir/.kiro/settings/mcp.json"
+      omp_config="$project_dir/.omp/mcp.json"
       ;;
     project)
       codex_config="$project_dir/.codex/config.toml"
       claude_config="$project_dir/.mcp.json"
       cursor_config="$project_dir/.cursor/mcp.json"
       kiro_config="$project_dir/.kiro/settings/mcp.json"
+      omp_config="$project_dir/.omp/mcp.json"
       ;;
     *) die "--scope must be local, project, or user" ;;
   esac
@@ -525,6 +566,27 @@ configure_agents() {
   local codex_content
   local claude_content
   config_paths
+  # Build once for both preflight and writes. The wrapper resolves credentials at runtime.
+  local stdio_entry="" kiro_entry=""
+  if [[ "$select_cursor" == "yes" || "$select_omp" == "yes" ]]; then
+    stdio_entry="$(jq -cn --arg command "$command" '{type: "stdio", command: $command, args: []}')" || return 1
+  fi
+  if [[ "$select_kiro" == "yes" ]]; then
+    # Leave autoApprove unset so Kiro retains its default per-tool approval.
+    kiro_entry="$(jq -cn --arg command "$command" '{command: $command, args: [], disabled: false}')" || return 1
+  fi
+  # Validate every selected JSON target before any agent write or external Claude call.
+  # Reuse the actual merge, including its identical-entry status 2, to keep policies aligned.
+  local entry rc target path
+  for target in cursor kiro omp; do
+    case "$target" in
+      cursor) [[ "$select_cursor" == "yes" ]] || continue; path="$cursor_config"; entry="$stdio_entry" ;;
+      kiro) [[ "$select_kiro" == "yes" ]] || continue; path="$kiro_config"; entry="$kiro_entry" ;;
+      omp) [[ "$select_omp" == "yes" ]] || continue; path="$omp_config"; entry="$stdio_entry" ;;
+    esac
+    merge_mcp_json "$path" "$entry" >/dev/null && rc=0 || rc=$?
+    [[ "$rc" -eq 0 || "$rc" -eq 2 ]] || return 1
+  done
   if [[ "$select_codex" == "yes" ]]; then
     codex_content="$(managed_codex_config "$codex_config" "$binary")" || return 1
     write_file_atomically "$codex_content" "$codex_config" yes || return 1
@@ -543,10 +605,13 @@ configure_agents() {
     esac
   fi
   if [[ "$select_cursor" == "yes" ]]; then
-    configure_cursor "$command" || return 1
+    configure_json_agent "$cursor_config" "$stdio_entry" || return 1
   fi
   if [[ "$select_kiro" == "yes" ]]; then
-    configure_kiro "$command" || return 1
+    configure_json_agent "$kiro_config" "$kiro_entry" || return 1
+  fi
+  if [[ "$select_omp" == "yes" ]]; then
+    configure_json_agent "$omp_config" "$stdio_entry" || return 1
   fi
 }
 
@@ -633,8 +698,8 @@ normalize_agents "$agents"
 [[ "$enable_jira" == "yes" || "$enable_confluence" == "yes" || "$enable_bitbucket" == "yes" ]] || die "select at least one module with --enable-jira, --enable-confluence, or --enable-bitbucket"
 [[ "$atlassian_tls_verify" == "true" || "$atlassian_tls_verify" == "false" ]] || die "--atlassian-tls-verify must be true or false"
 [[ "$jira_api_version" == "legacy" || "$jira_api_version" == "10.7" ]] || die "--jira-api-version must be legacy or 10.7"
-if [[ "$select_cursor" == "yes" || "$select_kiro" == "yes" ]]; then
-  command -v jq >/dev/null 2>&1 || die "jq is required when cursor or kiro is selected; install jq or remove cursor/kiro from --agents"
+if [[ "$select_cursor" == "yes" || "$select_kiro" == "yes" || "$select_omp" == "yes" ]]; then
+  command -v jq >/dev/null 2>&1 || die "jq is required when cursor, kiro or OMP is selected; install jq or remove cursor/kiro/omp from --agents"
 fi
 
 if [[ "$enable_jira" == "yes" ]]; then
@@ -735,12 +800,16 @@ else
   download_release_binary
 fi
 
+case "$install_dir" in
+  /*|[[:alpha:]]:[/\\]*) ;;
+  *) install_dir="$(pwd)/$install_dir" ;;
+esac
 installed_binary="$install_dir/atlassian-mcp"
 wrapper="$install_dir/atlassian-mcp-run"
 atomic_copy "$built_binary" "$installed_binary"
 write_wrapper "$wrapper" "$installed_binary"
 
-if [[ "$select_claude" == "yes" || "$select_codex" == "yes" || "$select_cursor" == "yes" || "$select_kiro" == "yes" ]]; then
+if [[ "$select_claude" == "yes" || "$select_codex" == "yes" || "$select_cursor" == "yes" || "$select_kiro" == "yes" || "$select_omp" == "yes" ]]; then
   if ! configure_agents "$wrapper" "$installed_binary"; then
     rollback_configs
     die "failed to configure selected agents"
@@ -752,5 +821,8 @@ if [[ -n "$installed_release_tag" ]]; then
   echo "installed atlassian-mcp ${installed_release_tag} to $installed_binary"
 else
   echo "installed atlassian-mcp (local binary) to $installed_binary"
+fi
+if [[ "$select_omp" == "yes" ]]; then
+  warn_omp_disabled
 fi
 cleanup_download

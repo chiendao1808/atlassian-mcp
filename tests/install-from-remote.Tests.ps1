@@ -7,6 +7,70 @@ $Installer = Join-Path $RepoRoot 'scripts\install-from-remote.ps1'
 $PowerShellExe = (Get-Command powershell.exe).Source
 $TmpRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("atlassian-mcp-ps-installer-tests-{0}" -f ([guid]::NewGuid().ToString('N')))
 
+# Local opt-in for machines with real credentials: persisted User variables are never read,
+# written or restored, and every installer launch uses a Process-scope copy of the installer.
+$IsolateUserEnv = $env:INSTALLER_TEST_ISOLATE_USER_ENV -eq '1'
+$TestFilter = [string]$env:INSTALLER_TEST_FILTER
+# These cases seed or assert real User variables themselves, so they run only without isolation (CI).
+$UserEnvTests = @(
+    'Test-JiraVersionAndAccessTokenPersistedConfig',
+    'Test-JiraVersionAndAccessTokenValidation',
+    'Test-ConfluencePersistedEnvClearsWhenDisabledOrCredentialsOmitted'
+)
+
+# Parses installer source and returns its [Environment]::*EnvironmentVariable* calls (comments excluded).
+function Get-EnvironmentCalls($Source) {
+    $tokens = $null
+    $errors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput($Source, [ref]$tokens, [ref]$errors)
+    if (@($errors).Count -ne 0) { Fail 'isolation: installer does not parse' }
+    $code = @($tokens | Where-Object { $_.Kind -ne 'Comment' } | ForEach-Object { $_.Text }) -join ' '
+    if ($code -match 'EnvironmentVariableTarget|GetEnvironmentVariables|HKCU:|HKLM:|HKEY_|Registry|\bsetx\b') {
+        Fail "isolation: installer uses an unsupported persistent environment access: $($Matches[0])"
+    }
+    $invocations = $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.InvokeMemberExpressionAst] }, $true)
+    foreach ($call in $invocations) {
+        if ($call.Expression -isnot [System.Management.Automation.Language.TypeExpressionAst]) { continue }
+        if ($call.Expression.TypeName.FullName -notin @('Environment', 'System.Environment')) { continue }
+        if ($call.Member -isnot [System.Management.Automation.Language.StringConstantExpressionAst]) {
+            Fail "isolation: dynamic Environment member call: $($call.Extent.Text)"
+        }
+        if ($call.Member.Value -notmatch 'EnvironmentVariable') { continue }
+        $arguments = @($call.Arguments)
+        $target = $null
+        $isGet = $call.Member.Value -eq 'GetEnvironmentVariable'
+        $targetIndex = if ($isGet) { 1 } else { 2 }
+        if ($arguments.Count -gt $targetIndex) { $target = $arguments[$targetIndex] }
+        $targetName = $null
+        if ($target -is [System.Management.Automation.Language.StringConstantExpressionAst]) { $targetName = $target.Value }
+        if ($null -ne $target -and $targetName -notin @('User', 'Process')) {
+            Fail "isolation: unsupported environment target: $($call.Extent.Text)"
+        }
+        [pscustomobject]@{ IsGet = $isGet; Target = $target; TargetName = $targetName }
+    }
+}
+
+# Writes an installer copy whose User-scope lookup, two clears and one set target the child
+# process. Fails without writing a copy when those calls are not found exactly.
+function New-IsolatedInstaller($Path, $Destination) {
+    $source = [System.IO.File]::ReadAllText($Path)
+    $userCalls = @(Get-EnvironmentCalls $source | Where-Object { $_.TargetName -eq 'User' })
+    $gets = @($userCalls | Where-Object { $_.IsGet }).Count
+    $sets = @($userCalls | Where-Object { -not $_.IsGet }).Count
+    if ($gets -ne 1 -or $sets -ne 3) {
+        Fail "isolation: expected 1 User lookup and 3 User writes in the installer, found $gets and $sets"
+    }
+    foreach ($call in ($userCalls | Sort-Object { $_.Target.Extent.StartOffset } -Descending)) {
+        $start = $call.Target.Extent.StartOffset
+        $source = $source.Remove($start, $call.Target.Extent.EndOffset - $start).Insert($start, "'Process'")
+    }
+    if (@(Get-EnvironmentCalls $source | Where-Object { $_.TargetName -eq 'User' }).Count -ne 0) {
+        Fail 'isolation: persistent User access remains after redirect'
+    }
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Destination) | Out-Null
+    [System.IO.File]::WriteAllText($Destination, $source, (New-Object System.Text.UTF8Encoding($false)))
+}
+
 # The installer writes Windows User env vars, so snapshot and restore the managed keys.
 $PersistedEnvKeys = @(
     'ATLASSIAN_TLS_VERIFY', 'JIRA_BASE_URL', 'JIRA_CA_FILE', 'JIRA_API_VERSION', 'JIRA_ACCESS_TOKEN', 'JIRA_PAT',
@@ -169,7 +233,7 @@ function Invoke-InstallerCase($Name, [string[]]$Arguments, [hashtable]$ExtraEnv 
         # Scope Windows PowerShell's module-analysis cache to the case temp tree so tests never dirty the repo root.
         $env:PSModuleAnalysisCachePath = $moduleCache
         foreach ($key in $ExtraEnv.Keys) {
-            if ($key -in @('PRECREATE_INSTALLED_BINARY', 'REMOVE_FAKE_CLAUDE', 'PATH_VALUE')) {
+            if ($key -in @('PRECREATE_INSTALLED_BINARY', 'REMOVE_FAKE_CLAUDE', 'PATH_VALUE', 'SHELL_LOCATION')) {
                 continue
             }
             Set-Item -LiteralPath "Env:$key" -Value $ExtraEnv[$key]
@@ -200,6 +264,10 @@ function Invoke-InstallerCase($Name, [string[]]$Arguments, [hashtable]$ExtraEnv 
 `$InstallerPath = '$installerLiteral'
 `$InstallerCommand = "& '`$InstallerPath' $($commandParts -join ' ')"
 "@
+        # Set-Location moves the shell location only; the process directory stays as launched.
+        if ($ExtraEnv.ContainsKey('SHELL_LOCATION')) {
+            $runnerPreamble += [Environment]::NewLine + "Set-Location -LiteralPath '$($ExtraEnv['SHELL_LOCATION'].Replace("'", "''"))'"
+        }
         $runnerBody = @'
 Add-Type -TypeDefinition @"
 using System;
@@ -730,10 +798,12 @@ function Test-AgentSelectionContract {
     if (Test-Path -LiteralPath (Join-Path $bothDir 'project\.cursor')) { Fail 'Both created Cursor config' }
     if (Test-Path -LiteralPath (Join-Path $bothDir 'project\.kiro')) { Fail 'Both created Kiro config' }
 
-    # All selects Claude + Codex today; Cursor/Kiro config assertions are added with their adapters.
+    # All selects every agent.
     $allDir = Join-Path $TmpRoot 'sel-valid-All'
     Assert-File (Join-Path $allDir 'project\.codex\config.toml')
     Assert-File (Join-Path $allDir 'project\.mcp.json')
+    Assert-File (Join-Path $allDir 'project\.cursor\mcp.json')
+    Assert-File (Join-Path $allDir 'project\.kiro\settings\mcp.json')
 
     # Claude,Cursor selects Claude but not Codex.
     $mixedDir = Join-Path $TmpRoot 'sel-valid-Claude_Cursor'
@@ -772,6 +842,475 @@ function Test-AgentSelectionContract {
     if (($invalidResult.Output | Out-String) -notmatch 'must be one of: Claude, Codex, Cursor, Kiro') {
         Fail "invalid -Agents error message missing contract: $($invalidResult.Output | Out-String)"
     }
+
+    $index = 0
+    foreach ($valid in @('omp', 'OMP', 'Omp', 'omp,cursor,omp')) {
+        # Case directories are numbered because Windows paths ignore letter case.
+        $index++
+        $result = Invoke-InstallerSuccess "sel-omp-$index" @(
+            '-Binary', (Join-Path $RepoRoot 'go.mod'),
+            '-Agents', $valid,
+            '-EnableJira',
+            '-JiraBaseUrl', 'https://jira.internal.example.com/jira'
+        )
+        $project = Join-Path $result.CaseDir 'project'
+        Assert-File (Join-Path $project '.omp\mcp.json')
+        Assert-Count (Join-Path $project '.omp\mcp.json') '"atlassian"' 1
+        foreach ($other in @('.codex', '.mcp.json', '.kiro')) {
+            if (Test-Path -LiteralPath (Join-Path $project $other)) { Fail "-Agents '$valid' created $other" }
+        }
+        if ($valid -ne 'omp,cursor,omp' -and (Test-Path -LiteralPath (Join-Path $project '.cursor'))) { Fail "-Agents '$valid' created .cursor" }
+    }
+    Assert-File (Join-Path $TmpRoot 'sel-omp-4\project\.cursor\mcp.json')
+    Assert-File (Join-Path $allDir 'project\.omp\mcp.json')
+    foreach ($dir in @($bothDir, $noneDir)) {
+        if (Test-Path -LiteralPath (Join-Path $dir 'project\.omp')) { Fail "OMP config created in $dir" }
+    }
+    foreach ($invalid in @('omp,all', 'all,omp', 'omp,both', 'omp,none')) {
+        $result = Invoke-InstallerCase ('sel-omp-invalid-' + ($invalid -replace ',', '_')) @(
+            '-Binary', (Join-Path $RepoRoot 'go.mod'),
+            '-Agents', $invalid,
+            '-EnableJira',
+            '-JiraBaseUrl', 'https://jira.internal.example.com/jira'
+        )
+        if ($result.ExitCode -eq 0) { Fail "-Agents '$invalid' unexpectedly succeeded" }
+        if (($result.Output -replace '\s+', '') -notmatch 'cannotbecombined') { Fail "-Agents '$invalid' was not rejected as a mixed alias: $($result.Output)" }
+        if (Test-Path -LiteralPath (Join-Path $result.CaseDir 'install\atlassian-mcp.exe')) { Fail "-Agents '$invalid' installed before validation" }
+    }
+    if (($invalidResult.Output -replace '\s+', '') -notmatch 'mustbeoneof:Claude,Codex,Cursor,Kiro,Omp') {
+        Fail "invalid -Agents error message does not offer Omp: $($invalidResult.Output)"
+    }
+}
+
+# Runs one OMP-capable install in the named case directory with the shared module arguments.
+function Invoke-OmpInstall($Name, [string[]]$Arguments, [hashtable]$ExtraEnv = @{}) {
+    Invoke-InstallerCase $Name (@(
+        '-Binary', (Join-Path $RepoRoot 'go.mod'),
+        '-EnableJira',
+        '-JiraBaseUrl', 'https://jira.internal.example.com/jira'
+    ) + $Arguments) $ExtraEnv
+}
+
+function Write-Utf8NoBom($Path, $Text) {
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
+    [System.IO.File]::WriteAllText($Path, $Text, (New-Object System.Text.UTF8Encoding($false)))
+}
+
+# Writes each character below U+0100 as one byte, as a legacy Windows-1252 editor would.
+function Write-Latin1($Path, $Text) {
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
+    [System.IO.File]::WriteAllBytes($Path, [System.Text.Encoding]::GetEncoding(28591).GetBytes($Text))
+}
+
+function Assert-NoBom($Path) {
+    $bytes = [System.IO.File]::ReadAllBytes($Path)
+    if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+        Fail "UTF-8 BOM in $Path"
+    }
+}
+
+function Get-Bytes($Path) {
+    [System.Convert]::ToBase64String([System.IO.File]::ReadAllBytes($Path))
+}
+
+# Order-independent form of parsed JSON; string values and array order stay significant.
+function Get-CanonicalJson($Value) {
+    if ($null -eq $Value) { return 'null' }
+    if ($Value -is [array]) {
+        return '[' + (@(foreach ($item in $Value) { Get-CanonicalJson $item }) -join ',') + ']'
+    }
+    if ($Value -is [System.Management.Automation.PSCustomObject]) {
+        return '{' + (@($Value.PSObject.Properties | Sort-Object Name | ForEach-Object { '"' + $_.Name + '":' + (Get-CanonicalJson $_.Value) }) -join ',') + '}'
+    }
+    ConvertTo-Json -InputObject $Value -Compress
+}
+
+# pwsh turns ISO timestamp strings into DateTime, which would hide a changed literal. Prefix them
+# so both hosts compare the text. For parent-side comparison only; never write the result back.
+function ConvertFrom-TestJson($Text) {
+    ConvertFrom-Json ($Text -replace '"(?=\d{4}-\d\d-\d\dT)', '"literal:')
+}
+
+# Non-ASCII fixture text built from code points so this script stays ASCII.
+$NonAsciiText = -join [char[]]@(0x0110, 0x1EB7, 0x006E, 0x0067, 0x0020, 0x0063, 0x0061, 0x0066, 0x00E9, 0x0020, 0x2713)
+
+function Test-OmpScopeAndEntry {
+    $overrides = @('OMP_PROFILE', 'PI_PROFILE', 'PI_CODING_AGENT_DIR', 'PI_CONFIG_DIR')
+    foreach ($scope in @('User', 'Local', 'Project')) {
+        $name = "omp-scope-$scope"
+        $caseDir = Join-Path $TmpRoot $name
+        try {
+            $result = Invoke-OmpInstall $name @(
+                '-Scope', $scope,
+                '-Agents', 'Omp',
+                '-JiraUsername', 'jira-svc',
+                '-JiraPasswordEnv', 'JIRA_SECRET_ENV',
+                '-EnableBitbucket',
+                '-BitbucketBaseUrl', 'https://bitbucket.internal.example.com/bitbucket',
+                '-BitbucketProjectKey', 'PRJ',
+                '-BitbucketTokenEnv', 'BITBUCKET_SECRET_ENV'
+            ) @{
+                OMP_PROFILE = 'work'; PI_PROFILE = 'other'
+                PI_CODING_AGENT_DIR = (Join-Path $caseDir 'alt-agent'); PI_CONFIG_DIR = (Join-Path $caseDir 'alt-config')
+                JIRA_SECRET_ENV = 'super-secret-password'; BITBUCKET_SECRET_ENV = 'super-secret-token'
+            }
+        } finally {
+            foreach ($key in $overrides) { Remove-Item -LiteralPath "Env:$key" -ErrorAction SilentlyContinue }
+        }
+        if ($result.ExitCode -ne 0) { Fail "omp -Scope $scope unexpectedly failed: $($result.Output)" }
+
+        if ($scope -eq 'User') {
+            $config = Join-Path $caseDir 'home\.omp\agent\mcp.json'
+            $otherRoot = Join-Path $caseDir 'project\.omp'
+        } else {
+            $config = Join-Path $caseDir 'project\.omp\mcp.json'
+            $otherRoot = Join-Path $caseDir 'home\.omp'
+        }
+        Assert-File $config
+        if (Test-Path -LiteralPath $otherRoot) { Fail "omp -Scope $scope also wrote $otherRoot" }
+        $written = @(Get-ChildItem -LiteralPath (Join-Path $caseDir 'home'), (Join-Path $caseDir 'project') -Recurse -Force -File | Where-Object { $_.FullName -like '*\.omp\*' })
+        if ($written.Count -ne 1) { Fail "omp -Scope $scope wrote more than ${config}: $($written.FullName -join ', ')" }
+        foreach ($alternative in @('alt-agent', 'alt-config')) {
+            if (Test-Path -LiteralPath (Join-Path $caseDir $alternative)) { Fail "omp -Scope $scope followed a directory override" }
+        }
+        $entry = (ConvertFrom-Json ([System.IO.File]::ReadAllText($config))).mcpServers.atlassian
+        $keys = (@($entry.PSObject.Properties.Name) | Sort-Object) -join ','
+        if ($keys -cne 'args,command,type') { Fail "omp entry keys = $keys" }
+        if ($entry.type -cne 'stdio') { Fail 'omp type is not stdio' }
+        if ($entry.command -cne (Join-Path $caseDir 'install\atlassian-mcp.exe')) { Fail "omp command is not the installed exe: $($entry.command)" }
+        if ($entry.args -isnot [array] -or $entry.args.Count -ne 0) { Fail 'omp args is not an empty array' }
+        Assert-NotContains $config 'super-secret-password'
+        Assert-NotContains $config 'super-secret-token'
+    }
+
+    # Relative directories belong to the shell location, here different from the process directory.
+    # Cursor shares the path resolution and JSON writer, so both are collected before failing.
+    $problems = @()
+    foreach ($agent in @('Omp', 'Cursor')) {
+        $name = "relative-$agent"
+        $shellDir = Join-Path $TmpRoot "$name\shell"
+        $processDir = Join-Path $TmpRoot "$name\process"
+        New-Item -ItemType Directory -Force -Path $shellDir, $processDir | Out-Null
+        Push-Location -LiteralPath $processDir
+        try {
+            $result = Invoke-OmpInstall $name @('-Agents', $agent, '-InstallDir', 'rel-install', '-ProjectDir', '.') @{ SHELL_LOCATION = $shellDir }
+        } finally {
+            Pop-Location
+        }
+        if ($result.ExitCode -ne 0) { $problems += "$agent exit $($result.ExitCode): $($result.Output.Trim())" }
+        foreach ($stray in @('rel-install', ".$($agent.ToLowerInvariant())")) {
+            $strayRoot = Join-Path $processDir $stray
+            if (Test-Path -LiteralPath $strayRoot) {
+                $files = @(Get-ChildItem -LiteralPath $strayRoot -Recurse -Force -File | ForEach-Object { $_.FullName.Substring($processDir.Length + 1) })
+                $problems += "$agent wrote under the process directory: $stray [$($files -join ', ')]"
+            }
+        }
+        $exe = Join-Path $shellDir 'rel-install\atlassian-mcp.exe'
+        if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { $problems += "$agent exe is not under the shell location" }
+        $config = Join-Path $shellDir ".$($agent.ToLowerInvariant())\mcp.json"
+        if (-not (Test-Path -LiteralPath $config -PathType Leaf)) {
+            $problems += "$agent config is not under the shell location"
+        } else {
+            $command = (ConvertFrom-Json ([System.IO.File]::ReadAllText($config))).mcpServers.atlassian.command
+            if ($command -cne $exe) { $problems += "$agent command is not the installed exe: $command" }
+        }
+    }
+    if ($problems.Count -ne 0) { Fail "relative -InstallDir/-ProjectDir:`n$($problems -join "`n")" }
+}
+
+function Test-OmpMergeAndReplace {
+    $name = 'omp-merge'
+    $config = Join-Path $TmpRoot "$name\project\.omp\mcp.json"
+    # A date-shaped string in another server must keep its literal text (offset and fraction).
+    $stamp = '"2025-01-02T03:04:05.000+07:00"'
+    $original = '{"$schema":"https://example.invalid/mcp-schema.json","enabledServers":["other"],"disabledServers":["muted"],"note":"' + $NonAsciiText +
+        '","mcpServers":{"other":{"command":"other-server","args":["--label","' + $NonAsciiText + '","second",' + $stamp + ']}}}'
+    Write-Utf8NoBom $config $original
+    $originalCanonical = Get-CanonicalJson (ConvertFrom-TestJson $original)
+
+    # Returns the parsed config after checking encoding and that only atlassian differs from the seed.
+    function Read-Merged($Step) {
+        Assert-NoBom $config
+        $doc = ConvertFrom-TestJson ([System.IO.File]::ReadAllText($config))
+        $entry = $doc.mcpServers.atlassian
+        $doc.mcpServers.PSObject.Properties.Remove('atlassian')
+        if ((Get-CanonicalJson $doc) -cne $originalCanonical) { Fail "omp $Step changed unrelated values" }
+        $entry
+    }
+
+    $result = Invoke-OmpInstall $name @('-Agents', 'Omp')
+    if ($result.ExitCode -ne 0) { Fail "omp insert unexpectedly failed: $($result.Output)" }
+    $inserted = Read-Merged 'insert'
+    Assert-Contains $config $stamp
+    $insertedText = [System.IO.File]::ReadAllText($config)
+
+    # Later fixtures edit the inserted text itself: a parse and rewrite in this process would
+    # change unrelated values under pwsh.
+    $commandMatch = [regex]::Match($insertedText, '"command":\s*(?<value>"(?:[^"\\]|\\.)*atlassian-mcp\.exe")')
+    if (-not $commandMatch.Success) { Fail "inserted text has no installed command: $insertedText" }
+
+    # A command that differs only by letter case is a conflict.
+    $conflictText = $insertedText.Replace('atlassian-mcp.exe"', 'ATLASSIAN-MCP.EXE"')
+    if ($conflictText -ceq $insertedText) { Fail 'fixture did not change the command' }
+    Write-Utf8NoBom $config $conflictText
+    Assert-Contains $config $stamp
+    $before = Get-Bytes $config
+    $result = Invoke-OmpInstall $name @('-Agents', 'Omp')
+    if ($result.ExitCode -eq 0) { Fail 'omp conflict without -Replace unexpectedly succeeded' }
+    if (($result.Output -replace '\s+', '') -notmatch 'use-Replace') { Fail "omp conflict message missing -Replace hint: $($result.Output)" }
+    if ((Get-Bytes $config) -cne $before) { Fail 'refused omp conflict changed the file' }
+
+    $result = Invoke-OmpInstall $name @('-Agents', 'Omp', '-Replace')
+    if ($result.ExitCode -ne 0) { Fail "omp replace unexpectedly failed: $($result.Output)" }
+    if ((Get-CanonicalJson (Read-Merged 'replace')) -cne (Get-CanonicalJson $inserted)) { Fail 'omp replace did not restore the exe entry' }
+    Assert-Contains $config $stamp
+
+    # The same entry with another key order and layout is a no-op. JSON strings hold no raw line
+    # breaks, so joining the lines changes layout only.
+    $entryMatch = [regex]::Match($insertedText, '"atlassian":\s*\{[^{}]*\}')
+    if (-not $entryMatch.Success) { Fail "inserted text has no atlassian entry: $insertedText" }
+    $reordered = '"atlassian":{"args":[],"command":' + $commandMatch.Groups['value'].Value + ',"type":"stdio"}'
+    Write-Utf8NoBom $config ($insertedText.Replace($entryMatch.Value, $reordered) -replace '\r?\n\s*', '')
+    Assert-Contains $config $stamp
+    $before = Get-Bytes $config
+    $result = Invoke-OmpInstall $name @('-Agents', 'Omp')
+    if ($result.ExitCode -ne 0) { Fail "omp identical reinstall unexpectedly failed: $($result.Output)" }
+    if ((Get-Bytes $config) -cne $before) { Fail 'identical omp entry was rewritten' }
+
+    # A differently cased name holding the identical entry is not the managed one: refuse, with or
+    # without -Replace, instead of reporting a no-op or overwriting it.
+    $problems = @()
+    foreach ($key in @('atlassian', 'mcpServers')) {
+        $variantKey = $key.Substring(0, 1).ToUpperInvariant() + $key.Substring(1)
+        $variantText = $insertedText.Replace("""${key}"":", """${variantKey}"":")
+        if ($variantText -ceq $insertedText) { Fail "fixture did not rename $key" }
+        foreach ($switches in @(@(), @('-Replace'))) {
+            Write-Utf8NoBom $config $variantText
+            $before = Get-Bytes $config
+            $result = Invoke-OmpInstall $name (@('-Agents', 'Omp') + $switches)
+            if ($result.ExitCode -eq 0) { $problems += "$variantKey $switches succeeded" }
+            if ((Get-Bytes $config) -cne $before) { $problems += "$variantKey $switches changed the file" }
+        }
+    }
+    if ($problems.Count -ne 0) { Fail "case-variant names: $($problems -join '; ')" }
+}
+
+function Test-OmpDisabledWarning {
+    # Child warnings wrap at the console width, so compare without whitespace.
+    $hint = '/mcpenableatlassian'
+    foreach ($scope in @('User', 'Local', 'Project')) {
+        $name = "omp-warn-$scope"
+        $userConfig = Join-Path $TmpRoot "$name\home\.omp\agent\mcp.json"
+        Write-Utf8NoBom $userConfig '{"disabledServers":["other","atlassian"]}'
+        $seed = Get-Bytes $userConfig
+        foreach ($attempt in @('first', 'repeat')) {
+            $result = Invoke-OmpInstall $name @('-Scope', $scope, '-Agents', 'Omp')
+            if ($result.ExitCode -ne 0) { Fail "omp -Scope $scope $attempt install unexpectedly failed: $($result.Output)" }
+            if (($result.Output -replace '\s+', '') -notmatch $hint) { Fail "omp -Scope $scope $attempt install did not warn: $($result.Output)" }
+            $list = @((ConvertFrom-Json ([System.IO.File]::ReadAllText($userConfig))).disabledServers) -join ','
+            if ($list -cne 'other,atlassian') { Fail "omp -Scope $scope changed disabledServers: $list" }
+            if ($scope -ne 'User' -and (Get-Bytes $userConfig) -cne $seed) { Fail "omp -Scope $scope changed the user OMP file" }
+        }
+    }
+
+    $variants = [ordered]@{
+        'missing' = $null
+        'omitted' = '{}'
+        'other-only' = '{"disabledServers":["other"]}'
+        'scalar' = '{"disabledServers":"atlassian"}'
+        'boolean' = '{"disabledServers":[true]}'
+        'malformed' = '{not json "atlassian"'
+        'multi-document' = '{}{"disabledServers":["atlassian"]}'
+        'project-only' = $null
+        # Both list atlassian but are refused as configuration, so the advisory read stays silent.
+        'not-a-number' = '{"disabledServers":["atlassian"],"note":NaN}'
+        'invalid-utf8' = '{"disabledServers":["atlassian"],"note":"caf' + [char]0xE9 + '"}'
+    }
+    foreach ($variant in $variants.Keys) {
+        $name = "omp-warn-silent-$variant"
+        $userConfig = Join-Path $TmpRoot "$name\home\.omp\agent\mcp.json"
+        $seed = $null
+        if ($variant -eq 'invalid-utf8') {
+            Write-Latin1 $userConfig $variants[$variant]
+        } elseif ($null -ne $variants[$variant]) {
+            Write-Utf8NoBom $userConfig $variants[$variant]
+        }
+        if ($null -ne $variants[$variant]) { $seed = Get-Bytes $userConfig }
+        if ($variant -eq 'project-only') { Write-Utf8NoBom (Join-Path $TmpRoot "$name\project\.omp\mcp.json") '{"disabledServers":["atlassian"]}' }
+        $result = Invoke-OmpInstall $name @('-Agents', 'Omp')
+        if ($result.ExitCode -ne 0) { Fail "omp with $variant user list unexpectedly failed: $($result.Output)" }
+        if (($result.Output -replace '\s+', '') -match '/mcpenable') { Fail "omp with $variant user list warned: $($result.Output)" }
+        if ($null -ne $seed) {
+            if ((Get-Bytes $userConfig) -cne $seed) { Fail "omp with $variant user list changed the user file" }
+        } elseif (Test-Path -LiteralPath $userConfig) {
+            Fail 'omp project scope created the user OMP file'
+        }
+    }
+
+    # Only string elements name a server; a non-string neighbour does not hide the real one.
+    $name = 'omp-warn-mixed'
+    $userConfig = Join-Path $TmpRoot "$name\home\.omp\agent\mcp.json"
+    Write-Utf8NoBom $userConfig '{"disabledServers":[true,"atlassian"]}'
+    $seed = Get-Bytes $userConfig
+    $result = Invoke-OmpInstall $name @('-Agents', 'Omp')
+    if ($result.ExitCode -ne 0) { Fail "omp with mixed user list unexpectedly failed: $($result.Output)" }
+    if (($result.Output -replace '\s+', '') -notmatch $hint) { Fail "omp with mixed user list did not warn: $($result.Output)" }
+    if ((Get-Bytes $userConfig) -cne $seed) { Fail 'omp with mixed user list changed the user file' }
+
+    $name = 'omp-warn-bad-target'
+    Write-Utf8NoBom (Join-Path $TmpRoot "$name\home\.omp\agent\mcp.json") '{not json "atlassian"'
+    $result = Invoke-OmpInstall $name @('-Scope', 'User', '-Agents', 'Omp')
+    if ($result.ExitCode -eq 0) { Fail 'malformed user OMP target unexpectedly succeeded' }
+    if (($result.Output -replace '\s+', '') -match '/mcpenable') { Fail "failed omp registration warned: $($result.Output)" }
+}
+
+# Lists agent config paths under home and project with file hashes so writes, removals and residue
+# all show. Other home entries are left out: a child PowerShell creates its own AppData there.
+function Get-AgentConfigSnapshot($CaseDir) {
+    @(Get-ChildItem -LiteralPath (Join-Path $CaseDir 'home'), (Join-Path $CaseDir 'project') -Recurse -Force |
+        Where-Object { $_.FullName.Substring($CaseDir.Length) -match '^\\(home|project)\\\.(codex|claude|cursor|kiro|omp|mcp\.json)' } |
+        ForEach-Object {
+            $hash = if ($_.PSIsContainer) { 'dir' } else { (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash }
+            '{0} {1}' -f $_.FullName, $hash
+        } | Sort-Object) -join "`n"
+}
+
+function Test-JsonPreflightBeforeClaude {
+    $failures = @()
+    $rows = @()
+    foreach ($target in @('cursor', 'kiro', 'omp')) {
+        foreach ($scope in @('User', 'Local')) {
+            $rows += "$target malformed $scope", "$target conflict $scope"
+        }
+        $rows += "$target root-array User", "$target servers-array Local", "$target directory User"
+        $rows += "$target multi-document Local"
+        # Extensions that permissive readers accept but JSON does not.
+        $rows += "$target unquoted-key User", "$target single-quotes Local", "$target trailing-comma User", "$target comment Local"
+        $rows += "$target nan User", "$target infinity Local", "$target leading-zero User"
+        $rows += "$target plus-sign Local", "$target bare-fraction User", "$target trailing-dot Local"
+        # A Windows-1252 byte in an unrelated value.
+        $rows += "$target invalid-utf8 User"
+        # Encodings above U+10FFFF: a four-byte value and a five-byte form.
+        $rows += "$target above-unicode User", "$target five-byte User"
+        # A raw NUL byte after an otherwise valid document.
+        $rows += "$target nul User"
+    }
+    $rows += 'omp server-case User', 'omp root-case Local', 'omp server-case-replace Local', 'omp root-case-replace User'
+    $agentsByTarget = @{ cursor = 'Claude,Codex,Cursor'; kiro = 'Claude,Codex,Cursor,Kiro'; omp = 'All' }
+    $bodies = @{
+        'malformed' = '{not json'
+        'conflict' = '{"mcpServers":{"atlassian":{"command":"somewhere-else","args":[]}}}'
+        'root-array' = '[]'
+        'servers-array' = '{"mcpServers":[]}'
+        # The conflict sits in the first document, hidden behind an empty second one.
+        'multi-document' = '{"mcpServers":{"atlassian":{"command":"somewhere-else","args":[]}}}{}'
+        'server-case' = '{"mcpServers":{"Atlassian":{"command":"somewhere-else","args":[]}}}'
+        'root-case' = '{"McpServers":{"keep":{"command":"keep-me"}}}'
+        'unquoted-key' = '{mcpServers:{},"note":"keep"}'
+        'single-quotes' = '{''mcpServers'':{},''note'':''keep''}'
+        'trailing-comma' = '{"mcpServers":{},"note":"keep",}'
+        'comment' = '{"mcpServers":{} /* keep */}'
+        'nan' = '{"mcpServers":{},"note":NaN}'
+        'infinity' = '{"mcpServers":{},"note":Infinity}'
+        'leading-zero' = '{"mcpServers":{},"note":01}'
+        'plus-sign' = '{"mcpServers":{},"note":+1}'
+        'bare-fraction' = '{"mcpServers":{},"note":.5}'
+        'trailing-dot' = '{"mcpServers":{},"note":1.}'
+        'nul' = '{}' + [char]0
+        'invalid-utf8' = '{"mcpServers":{"keep":{"command":"keep-me","args":["caf' + [char]0xE9 + '"]}}}'
+        'above-unicode' = '{"mcpServers":{},"note":"' + (-join [char[]](0xF4, 0x90, 0x80, 0x80)) + '"}'
+        'five-byte' = '{"mcpServers":{},"note":"' + (-join [char[]](0xF8, 0x88, 0x80, 0x80, 0x80)) + '"}'
+    }
+    # These bodies hold one character per byte of a file that is not UTF-8.
+    $rawByteVariants = @('invalid-utf8', 'above-unicode', 'five-byte')
+    # Whitespace-free reasons: child errors wrap at the console width.
+    $reasons = @{}
+    foreach ($variant in $rawByteVariants) { $reasons[$variant] = 'isnotvalidUTF-8' }
+    foreach ($variant in @('nan', 'infinity', 'leading-zero', 'plus-sign', 'bare-fraction', 'trailing-dot', 'nul')) { $reasons[$variant] = 'isnotvalidJSON' }
+    foreach ($variant in @('server-case', 'root-case')) { $bodies["$variant-replace"] = $bodies[$variant] }
+    foreach ($row in $rows) {
+        $target, $variant, $scope = $row -split ' '
+        $name = "preflight-$target-$variant-$scope"
+        $caseDir = Join-Path $TmpRoot $name
+        $root = Join-Path $caseDir $(if ($scope -eq 'User') { 'home' } else { 'project' })
+        $relative = @{
+            cursor = '.cursor\mcp.json'
+            kiro = '.kiro\settings\mcp.json'
+            omp = $(if ($scope -eq 'User') { '.omp\agent\mcp.json' } else { '.omp\mcp.json' })
+        }
+        $config = Join-Path $root $relative[$target]
+        New-Item -ItemType Directory -Force -Path (Join-Path $caseDir 'home'), (Join-Path $caseDir 'project') | Out-Null
+        Write-Utf8NoBom (Join-Path $root '.codex\config.toml') 'original codex config'
+        if ($target -ne 'cursor') { Write-Utf8NoBom (Join-Path $root '.cursor\mcp.json') '{"mcpServers":{"keep":{"command":"keep-me"}}}' }
+        if ($variant -eq 'directory') {
+            New-Item -ItemType Directory -Force -Path $config | Out-Null
+        } elseif ($variant -in $rawByteVariants) {
+            Write-Latin1 $config $bodies[$variant]
+        } else {
+            Write-Utf8NoBom $config $bodies[$variant]
+        }
+        $before = Get-AgentConfigSnapshot $caseDir
+
+        $switches = @(if ($variant -like '*-replace') { '-Replace' })
+        $result = Invoke-OmpInstall $name (@('-Scope', $scope, '-Agents', $agentsByTarget[$target]) + $switches)
+        if ($result.ExitCode -eq 0) {
+            $failures += "${row}: succeeded"
+            if ((Get-AgentConfigSnapshot $caseDir) -cne $before) { $failures += "${row}: agent configs changed" }
+            continue
+        }
+        if (($result.Output -replace '\s+', '') -notmatch [regex]::Escape(".$target")) { $failures += "${row}: error does not name the $target target" }
+        if ($reasons.ContainsKey($variant) -and ($result.Output -replace '\s+', '') -notmatch $reasons[$variant]) {
+            $failures += "${row}: error does not say $($reasons[$variant])"
+        }
+        if ((Test-Path -LiteralPath $result.Log) -and @(Get-Content -LiteralPath $result.Log | Where-Object { $_ -match '^claude ' }).Count -ne 0) {
+            $failures += "${row}: claude was called"
+        }
+        $after = Get-AgentConfigSnapshot $caseDir
+        if ($after -cne $before) {
+            $changed = @(Compare-Object ($before -split "`n") ($after -split "`n") -CaseSensitive |
+                ForEach-Object { '{0} {1}' -f $_.SideIndicator, ($_.InputObject.Substring($caseDir.Length + 1) -split ' ')[0] })
+            $failures += "${row}: agent configs changed ($($changed -join ', '))"
+        }
+    }
+
+    # The syntax check must still accept every valid JSON construct, saved with a BOM and CRLF.
+    # Numbers must be written alike by every serializer: pwsh reads 100 and 100.0 as different types
+    # and has no portable form beyond Int64.
+    $accepted = @(
+        '{', '"emptyObject": {}, "emptyArray": [],',
+        '"nested": {"a": [{}, [], [[]], {"b": {"c": [1, {"d": null}]}}]},',
+        '"escapes": "q\" b\\ s\/ \b\f\n\r\t \u0000 \u00e9 \u2713 \ud83d\ude00",',
+        '"numbers": [0, -1, 10.5, 1e-2, 1.5e+300, 2E-3, -1.25E-7, 9223372036854775807],',
+        '"flags": [true, false, null],',
+        # Text that would be refused outside a string.
+        '"lookalikes": {"NaN": ["NaN", "Infinity", "01", "+1", ".5", "1."], "+1": "a \" NaN , 01 \\", "after": "[.5] {1.} : Infinity"},',
+        ('"text": "{0}",' -f $NonAsciiText),
+        ('"replacement": "a{0}b",' -f [char]0xFFFD),
+        ('"highest": "a{0}b",' -f [char]::ConvertFromUtf32(0x10FFFF)),
+        '"mcpServers": {"other": {"command": "other-server"}}', '}'
+    ) -join "`r`n`t"
+    $acceptedCanonical = Get-CanonicalJson (ConvertFrom-TestJson $accepted)
+    $project = Join-Path $TmpRoot 'preflight-accepted\project'
+    $configs = @('.cursor\mcp.json', '.kiro\settings\mcp.json', '.omp\mcp.json' | ForEach-Object { Join-Path $project $_ })
+    foreach ($config in $configs) {
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $config) | Out-Null
+        [System.IO.File]::WriteAllText($config, $accepted, (New-Object System.Text.UTF8Encoding($true)))
+    }
+    $result = Invoke-OmpInstall 'preflight-accepted' @('-Scope', 'Local', '-Agents', 'All')
+    if ($result.ExitCode -ne 0) {
+        $failures += "accepted document: exit $($result.ExitCode): $($result.Output.Trim())"
+    } else {
+        foreach ($config in $configs) {
+            Assert-NoBom $config
+            $doc = ConvertFrom-TestJson ([System.IO.File]::ReadAllText($config, [System.Text.Encoding]::UTF8))
+            if ($null -eq $doc.mcpServers.PSObject.Properties['atlassian']) { $failures += "accepted document: no entry in $config" }
+            $doc.mcpServers.PSObject.Properties.Remove('atlassian')
+            if ((Get-CanonicalJson $doc) -cne $acceptedCanonical) { $failures += "accepted document: unrelated values changed in $config" }
+        }
+    }
+    if ($failures.Count -gt 0) {
+        Fail ("json preflight: {0} violations across {1} rows: {2}" -f $failures.Count, $rows.Count, ($failures -join '; '))
+    }
 }
 
 function Test-CursorConfigPathsAndScopeMapping {
@@ -808,6 +1347,8 @@ function Test-CursorMergePreservesExistingJson {
   "customSetting": true
 }
 '@ | Set-Content -LiteralPath (Join-Path $caseDir 'project\.cursor\mcp.json') -Encoding ASCII
+    $seeded = [System.IO.File]::ReadAllText((Join-Path $caseDir 'project\.cursor\mcp.json'))
+    Write-Utf8NoBom (Join-Path $caseDir 'project\.cursor\mcp.json') $seeded.Replace('"customSetting": true', ('"customSetting": true, "note": "{0}"' -f $NonAsciiText))
 
     $oldPath = $env:PATH; $oldHome = $env:HOME; $oldUserProfile = $env:USERPROFILE; $oldFakeLog = $env:FAKE_LOG
     $oldPathext = $env:PATHEXT; $oldModuleAnalysisCache = $env:PSModuleAnalysisCachePath
@@ -844,6 +1385,8 @@ function Test-CursorMergePreservesExistingJson {
     if ($doc.mcpServers.atlassian.type -ne 'stdio') { Fail 'cursor type is not stdio' }
     if (@($doc.mcpServers.atlassian.args).Count -ne 0) { Fail 'cursor args is not an empty array' }
     if ($doc.mcpServers.atlassian.command -notmatch 'atlassian-mcp\.exe$') { Fail 'cursor command does not point at the exe' }
+    if ((ConvertFrom-Json ([System.IO.File]::ReadAllText($cfg))).note -cne $NonAsciiText) { Fail 'cursor merge corrupted non-ASCII text' }
+    Assert-NoBom $cfg
 }
 
 function Test-CursorConflictReplaceAndIdempotency {
@@ -984,6 +1527,8 @@ function Test-KiroMergePreservesExistingJson {
   "customSetting": true
 }
 '@ | Set-Content -LiteralPath (Join-Path $caseDir 'project\.kiro\settings\mcp.json') -Encoding ASCII
+    $seeded = [System.IO.File]::ReadAllText((Join-Path $caseDir 'project\.kiro\settings\mcp.json'))
+    Write-Utf8NoBom (Join-Path $caseDir 'project\.kiro\settings\mcp.json') $seeded.Replace('"customSetting": true', ('"customSetting": true, "note": "{0}"' -f $NonAsciiText))
 
     $oldPath = $env:PATH; $oldHome = $env:HOME; $oldUserProfile = $env:USERPROFILE; $oldFakeLog = $env:FAKE_LOG
     $oldPathext = $env:PATHEXT; $oldModuleAnalysisCache = $env:PSModuleAnalysisCachePath
@@ -1021,6 +1566,8 @@ function Test-KiroMergePreservesExistingJson {
     if (@($doc.mcpServers.atlassian.args).Count -ne 0) { Fail 'kiro args is not an empty array' }
     if ($doc.mcpServers.atlassian.command -notmatch 'atlassian-mcp\.exe$') { Fail 'kiro command does not point at the exe' }
     if ($null -ne $doc.mcpServers.atlassian.PSObject.Properties['autoApprove']) { Fail 'kiro entry must not set autoApprove' }
+    if ((ConvertFrom-Json ([System.IO.File]::ReadAllText($cfg))).note -cne $NonAsciiText) { Fail 'kiro merge corrupted non-ASCII text' }
+    Assert-NoBom $cfg
 }
 
 function Test-KiroConflictReplaceAndIdempotency {
@@ -1199,6 +1746,7 @@ function Test-DryRunAllCreatesNoCursorOrKiroConfig {
     if (Test-Path -LiteralPath (Join-Path $result.CaseDir 'project\.cursor')) { Fail 'dry-run created Cursor config' }
     if (Test-Path -LiteralPath (Join-Path $result.CaseDir 'project\.kiro')) { Fail 'dry-run created Kiro config' }
     if (Test-Path -LiteralPath (Join-Path $result.CaseDir 'project\.codex')) { Fail 'dry-run created Codex config' }
+    if (Test-Path -LiteralPath (Join-Path $result.CaseDir 'project\.omp')) { Fail 'dry-run created OMP config' }
     if (Test-Path -LiteralPath (Join-Path $result.CaseDir 'install\atlassian-mcp.exe')) { Fail 'dry-run installed binary' }
 }
 
@@ -1257,9 +1805,23 @@ function Test-FinalPathsAndReadmeBootstrapContract {
     Assert-NotContains (Join-Path $RepoRoot 'README.md') '-SourceRepoUrl'
 }
 
-$PersistedEnvSnapshot = Save-PersistedEnv
+$PersistedEnvSnapshot = $null
+$ProcessEnvSnapshot = @{}
+if (-not $IsolateUserEnv) {
+    $PersistedEnvSnapshot = Save-PersistedEnv
+}
 try {
     New-Item -ItemType Directory -Force -Path $TmpRoot | Out-Null
+    if ($IsolateUserEnv) {
+        $isolatedInstaller = Join-Path $TmpRoot 'isolated\install-from-remote.ps1'
+        New-IsolatedInstaller $Installer $isolatedInstaller
+        $Installer = $isolatedInstaller
+        # Inherited real values must not reach fixtures; this changes only the process environment.
+        foreach ($key in $PersistedEnvKeys) {
+            $ProcessEnvSnapshot[$key] = [Environment]::GetEnvironmentVariable($key)
+            Remove-Item -LiteralPath "Env:$key" -ErrorAction SilentlyContinue
+        }
+    }
     $tests = @(
         'Test-DefaultReleaseDownloadVerifiesAndInstallsWithoutSourceBuild',
         'Test-ReleaseTagPinsExactAsset',
@@ -1288,15 +1850,33 @@ try {
         'Test-DryRunAllCreatesNoCursorOrKiroConfig',
         'Test-CursorAndKiroConfigsContainNoSecrets',
         'Test-CursorOnlyInstallSkipsClaudeAndCodex',
-        'Test-FinalPathsAndReadmeBootstrapContract'
+        'Test-FinalPathsAndReadmeBootstrapContract',
+        'Test-OmpScopeAndEntry',
+        'Test-OmpMergeAndReplace',
+        'Test-OmpDisabledWarning',
+        'Test-JsonPreflightBeforeClaude'
     )
+    if ($IsolateUserEnv) {
+        $tests = @($tests | Where-Object { $_ -notin $UserEnvTests })
+    }
+    if (-not [string]::IsNullOrEmpty($TestFilter)) {
+        if ($tests -cnotcontains $TestFilter) {
+            Fail "unknown or excluded INSTALLER_TEST_FILTER: $TestFilter"
+        }
+        $tests = @($TestFilter)
+    }
     foreach ($test in $tests) {
         & $test
         Write-Host "ok $test"
     }
     Write-Host 'PASS install-from-remote.Tests.ps1'
 } finally {
-    Restore-PersistedEnv $PersistedEnvSnapshot
+    if (-not $IsolateUserEnv) {
+        Restore-PersistedEnv $PersistedEnvSnapshot
+    }
+    foreach ($key in $ProcessEnvSnapshot.Keys) {
+        [Environment]::SetEnvironmentVariable($key, $ProcessEnvSnapshot[$key])
+    }
     Remove-Item -LiteralPath $TmpRoot -Recurse -Force -ErrorAction SilentlyContinue
     Remove-RepoRootModuleAnalysisCache
 }

@@ -6,9 +6,10 @@ scripts/bin/harness.exe
 .tmp
 .superpowers/
 
-# agents
-.agents/skills/self
-.agents/skills/community
+# agent harness (local only); plans must stay visible to git, the harness rejects ignored plans
+.agents/*
+!.agents/plans/
+.omp/
 
 # runtime
 .agents/orchestration/runtime/

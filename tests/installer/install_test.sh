@@ -6,7 +6,7 @@ set -euo pipefail
 PATH="/usr/bin:/bin:$PATH"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 INSTALLER="$REPO_ROOT/scripts/install.sh"
 TMP_ROOT="$(mktemp -d)"
 RUN_TIMEOUT=90

@@ -62,8 +62,8 @@ This is the pre-implementation plan. Only the final names below are valid. There
 | Settings file | `~/.atlassian-mcp/credentials.json` |
 | Bash installer | `scripts/install.sh`, release file `install.sh` |
 | PowerShell installer | `scripts/install.ps1`, release file `install.ps1` |
-| Bash installer test | `tests/install_test.sh` |
-| PowerShell installer test | `tests/install.Tests.ps1` |
+| Bash installer test | `tests/installer/install_test.sh` |
+| PowerShell installer test | `tests/installer/install.Tests.ps1` |
 | Deprecated installers | `scripts/install-from-remote.sh`, `scripts/install-from-remote.ps1` and their tests |
 
 ### 1.2 Compatibility surface
@@ -244,6 +244,32 @@ atlassian-mcp/
 │   │   ├── shared.go
 │   │   └── shared_test.go
 │   ├── setup/
+│   │   ├── setup.go
+│   │   ├── session.go
+│   │   ├── settings.go
+│   │   ├── signin.go
+│   │   ├── probe.go
+│   │   ├── agents.go
+│   │   ├── finish.go
+│   │   ├── path.go
+│   │   ├── report.go
+│   │   ├── console/
+│   │   │   └── terminal.go
+│   │   ├── storage/
+│   │   │   └── store.go
+│   │   ├── pathlist/
+│   │   │   └── pathlist.go
+│   │   ├── platforms/
+│   │   │   ├── platforms_linux.go
+│   │   │   ├── platforms_windows.go
+│   │   │   ├── linux/
+│   │   │   │   ├── console.go
+│   │   │   │   ├── storage.go
+│   │   │   │   └── system.go
+│   │   │   └── windows/
+│   │   │       ├── console.go
+│   │   │       ├── storage.go
+│   │   │       └── system.go
 │   │   └── registration/
 │   ├── transport/
 │   │   ├── http_client.go
@@ -346,10 +372,13 @@ atlassian-mcp/
 │   │   ├── bitbucket_commit_file_test.go
 │   │   ├── bitbucket_pull_request_read_test.go
 │   │   └── bitbucket_pull_request_mutation_test.go
-│   ├── install_test.sh
-│   ├── install.Tests.ps1
-│   ├── install-from-remote_test.sh
-│   └── install-from-remote.Tests.ps1
+│   ├── cli/
+│   │   └── main_test.go
+│   └── installer/
+│       ├── install_test.sh
+│       ├── install.Tests.ps1
+│       ├── install-from-remote_test.sh
+│       └── install-from-remote.Tests.ps1
 ├── docs/
 │   ├── architecture.md
 │   ├── bitbucket-tool-test-matrix.md
@@ -1575,10 +1604,11 @@ The 27 tasks below are self-contained. Each task ends with unit/contract tests, 
 │   ├── install-from-remote.sh      (deprecated)
 │   └── install-from-remote.ps1     (deprecated)
 └── tests/
-    ├── install_test.sh
-    ├── install.Tests.ps1
-    ├── install-from-remote_test.sh
-    └── install-from-remote.Tests.ps1
+    └── installer/
+        ├── install_test.sh
+        ├── install.Tests.ps1
+        ├── install-from-remote_test.sh
+        └── install-from-remote.Tests.ps1
 ```
 
 Rules:
@@ -1594,7 +1624,7 @@ Rules:
 **Files:**
 
 - Create `scripts/install-from-remote.sh` directly below the repository root.
-- Create `tests/install-from-remote_test.sh`.
+- Create `tests/installer/install-from-remote_test.sh`.
 - Update the root README with the canonical GitHub raw URL.
 - Remove old draft script names from release package.
 
@@ -1636,7 +1666,7 @@ Rules:
 **Files:**
 
 - Create `scripts/install-from-remote.ps1` directly below the repository root.
-- Create `tests/install-from-remote.Tests.ps1`.
+- Create `tests/installer/install-from-remote.Tests.ps1`.
 - Update the root README with the canonical GitHub raw URL.
 
 **Steps:**

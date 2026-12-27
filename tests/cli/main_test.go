@@ -1,4 +1,4 @@
-package main
+package cli
 
 // CLI baseline for the setup-command spec: the --config source rule, env compatibility,
 // the setup capability gate and the redirect guard as seen through MCP over stdio.
@@ -51,7 +51,7 @@ func buildAndRun(m *testing.M) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	if out, err := exec.CommandContext(ctx, "go", "build", "-o", binaryPath, ".").CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(ctx, "go", "build", "-o", binaryPath, "../../cmd/atlassian-mcp").CombinedOutput(); err != nil {
 		fmt.Fprintf(os.Stderr, "build test binary: %v\n%s", err, out)
 		return 1
 	}
@@ -90,7 +90,31 @@ func childEnv(home string, extra map[string]string) []string {
 	return env
 }
 
+var buildInputs sync.Once
+
+// recordBuildInputs reads the inputs of the child build while a test runs. Go caches a test result
+// against what the test itself reads, and it does not see the reads of "go build".
+func recordBuildInputs() {
+	for _, root := range []string{"../../cmd", "../../internal"} {
+		err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+			if err == nil && !d.IsDir() && strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go") {
+				_, err = os.Stat(path)
+			}
+			return err
+		})
+		if err != nil {
+			panic(err)
+		}
+	}
+	for _, path := range []string{"../../go.mod", "../../go.sum"} {
+		if _, err := os.Stat(path); err != nil {
+			panic(err)
+		}
+	}
+}
+
 func command(ctx context.Context, home string, env map[string]string, args ...string) *exec.Cmd {
+	buildInputs.Do(recordBuildInputs)
 	cmd := exec.CommandContext(ctx, binaryPath, args...)
 	cmd.Env = childEnv(home, env)
 	cmd.Dir = home

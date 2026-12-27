@@ -5,7 +5,7 @@ Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$RepoRoot = Split-Path -Parent $ScriptDir
+$RepoRoot = Split-Path -Parent (Split-Path -Parent $ScriptDir)
 $Installer = Join-Path $RepoRoot 'scripts\install.ps1'
 $SystemRoot = $env:SystemRoot
 $PowerShellExe = Join-Path $SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'

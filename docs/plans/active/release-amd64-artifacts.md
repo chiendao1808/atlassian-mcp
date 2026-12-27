@@ -87,8 +87,8 @@ Repository authority and verified current state:
   `--binary` / `-Binary` inputs, but it does not document downloadable release
   assets.
 - `scripts/install-from-remote.sh`, `scripts/install-from-remote.ps1`,
-  `tests/install-from-remote_test.sh`, and
-  `tests/install-from-remote.Tests.ps1` are the existing cross-platform
+  `tests/installer/install-from-remote_test.sh`, and
+  `tests/installer/install-from-remote.Tests.ps1` are the existing cross-platform
   installer surfaces.
 - `internal/app/naming_test.go` is the existing repository-authoritative
   forbidden credential-name guard. No additional superseded-name list is
@@ -266,13 +266,13 @@ responses must not be placed in the workflow, release assets, or public logs.
 - [x] Add `.github/workflows/release.yml` with read-only Ubuntu/Windows quality
   jobs for pull requests and the default branch.
 - [x] In the Ubuntu quality job, run `go test ./...`, `go test -race ./...`,
-  `shellcheck scripts/install-from-remote.sh tests/install-from-remote_test.sh`,
-  and `bash tests/install-from-remote_test.sh`. The existing Go suite includes
+  `shellcheck scripts/install-from-remote.sh tests/installer/install-from-remote_test.sh`,
+  and `bash tests/installer/install-from-remote_test.sh`. The existing Go suite includes
   HTTP/MCP contract and forbidden-name coverage.
 - [x] In the Windows quality job, install pinned PSScriptAnalyzer and Pester
   versions, run `Invoke-ScriptAnalyzer` against the PowerShell installer and
   test file with errors failing the job, then run
-  `Invoke-Pester tests/install-from-remote.Tests.ps1`.
+  `Invoke-Pester tests/installer/install-from-remote.Tests.ps1`.
 - [x] Build a GoReleaser snapshot on pull requests/default-branch pushes and
   upload the generated `dist` assets as a short-retention Actions artifact for
   the hosted validation jobs.
@@ -595,9 +595,9 @@ Integration or end-to-end proof:
 
 - `go test ./...`
 - `go test -race ./...`
-- `bash tests/install_test.sh` and `bash tests/install-from-remote_test.sh`
-- `tests/install.Tests.ps1` in Windows PowerShell 5.1 and
-  `Invoke-Pester tests/install-from-remote.Tests.ps1`
+- `bash tests/installer/install_test.sh` and `bash tests/installer/install-from-remote_test.sh`
+- `tests/installer/install.Tests.ps1` in Windows PowerShell 5.1 and
+  `Invoke-Pester tests/installer/install-from-remote.Tests.ps1`
 - Exact downloaded draft-release validation on GitHub-hosted Ubuntu and
   Windows before publication.
 - Same-tag Claude Code and Codex MCP smoke evidence on the organization's

@@ -17,6 +17,8 @@ The program selects one source at startup, and every later lookup uses only that
 
 `internal/config` reads the file, `internal/setup` runs the dialogue and saves it, and `internal/setup/registration` changes agent settings. `internal/transport` blocks redirects that change scheme, host or port for all clients.
 
+Inside setup, `internal/setup/console` asks the questions, `internal/setup/storage` keeps the settings file private and `internal/setup/pathlist` compares PATH folders. These three work on every system. `internal/setup/platforms` selects the code of one system at build time: `internal/setup/platforms/linux` or `internal/setup/platforms/windows`.
+
 ## Settings
 
 Setup writes `~/.atlassian-mcp/credentials.json`: one JSON object with `"version": 1`. Unknown, repeated and `null` fields are errors.

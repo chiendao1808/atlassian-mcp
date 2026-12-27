@@ -1,7 +1,6 @@
 package setup
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,9 +16,11 @@ import (
 	"unicode/utf16"
 	"unsafe"
 
+	"github.com/chiendao1808/atlassian-mcp/internal/setup/platforms"
+	winsetup "github.com/chiendao1808/atlassian-mcp/internal/setup/platforms/windows"
 	"github.com/chiendao1808/atlassian-mcp/internal/setup/registration"
+	"github.com/chiendao1808/atlassian-mcp/internal/setup/storage"
 	"golang.org/x/sys/windows"
-	"golang.org/x/sys/windows/registry"
 )
 
 // The console tests run in a child with its own hidden console. The child types into that console
@@ -117,13 +118,13 @@ func childMain(mode string) int {
 		userEnv:        func(string) string { return "" },
 		userPath:       func() (string, error) { return "", nil },
 		appendUserPath: func(string) error { return nil },
-		openConsole:    openConsole,
+		openConsole:    platforms.OpenConsole,
 		store:          newFileStore(plan.Home),
 		agents: &registration.System{
 			Home:     plan.Home,
 			LookPath: func(string) (string, error) { return "", exec.ErrNotFound },
 			Claude:   func(context.Context, ...string) (string, error) { return "", exec.ErrNotFound },
-			Replace:  replaceFile,
+			Replace:  platforms.ReplaceFile,
 		},
 	}
 	var stderr strings.Builder
@@ -283,7 +284,7 @@ func TestWindowsWithoutConsole(t *testing.T) {
 // requirePrivate checks the access list itself: protected, this user as owner and only entry.
 func requirePrivate(t *testing.T, path string) {
 	t.Helper()
-	user, err := currentUser()
+	user, err := winsetup.CurrentUser()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,9 +343,9 @@ func TestWindowsUnsafeStorage(t *testing.T) {
 				held.Close()
 			}
 		}()
-		w.wrapStore = func(f *fileStore) store {
+		w.wrapStore = func(f *storage.FileStore) storage.Store {
 			// An open handle without delete sharing keeps the new file from being removed.
-			f.replace = func(from, _ string) error {
+			f.Replace = func(from, _ string) error {
 				held, _ = os.Open(from)
 				return errors.New("injected")
 			}
@@ -382,33 +383,6 @@ func holdFile(t *testing.T, path string) {
 		return
 	}
 	t.Cleanup(func() { held.Close() })
-}
-
-// REQ-033: the PATH write leaves out a folder that is there already, in any spelling.
-func TestAddToPath(t *testing.T) {
-	const dir = `C:\Users\lee\.local\bin`
-	t.Setenv("SETUP_TEST_HOME", `C:\Users\lee`)
-	for name, tc := range map[string]struct {
-		value string
-		kind  uint32
-		want  string // empty: unchanged
-	}{
-		"other letter case":   {value: `C:\x;c:\users\LEE\.Local\Bin`, kind: registry.SZ},
-		"slash at the end":    {value: dir + `\;C:\x`, kind: registry.SZ},
-		"through a variable":  {value: `%SETUP_TEST_HOME%\.local\bin`, kind: registry.EXPAND_SZ},
-		"missing":             {value: `%SETUP_TEST_HOME%\bin`, kind: registry.EXPAND_SZ, want: `%SETUP_TEST_HOME%\bin;` + dir},
-		"after a semicolon":   {value: `C:\x;`, kind: registry.SZ, want: `C:\x;` + dir},
-		"empty":               {value: "", kind: registry.EXPAND_SZ, want: dir},
-		"variable kept as is": {value: `%SETUP_TEST_HOME%\.local\bin`, kind: registry.SZ, want: `%SETUP_TEST_HOME%\.local\bin;` + dir},
-	} {
-		t.Run(name, func(t *testing.T) {
-			want := cmp.Or(tc.want, tc.value)
-			got, changed := addToPath(tc.value, tc.kind, dir)
-			if got != want || changed != (tc.want != "") {
-				t.Fatalf("addToPath(%q) = %q, %t", tc.value, got, changed)
-			}
-		})
-	}
 }
 
 // REQ-033: a folder with a semicolon cannot be one entry of the PATH, so setup does not add it.

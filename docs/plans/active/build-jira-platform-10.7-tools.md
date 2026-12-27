@@ -337,8 +337,8 @@ docs/architecture.md                             module/client version boundary
 
 scripts/install-from-remote.sh                  Bash Jira mode/secret-name propagation
 scripts/install-from-remote.ps1                 PowerShell Jira mode/secret-name propagation
-tests/install-from-remote_test.sh               Bash installer contract (tester-owned)
-tests/install-from-remote.Tests.ps1             PowerShell installer contract (tester-owned)
+tests/installer/install-from-remote_test.sh     Bash installer contract (tester-owned)
+tests/installer/install-from-remote.Tests.ps1   PowerShell installer contract (tester-owned)
 
 internal/jira/config.go                          APIVersion and access-token static config
 internal/jira/config_test.go                     config cases (tester-owned)
@@ -772,7 +772,7 @@ legacy: JIRA_BASE_URL + JIRA_API_VERSION=legacy + JIRA_USERNAME + JIRA_PASSWORD
 
 **Owner:** One installer implementer owns both scripts; tester owns the two existing installer suites so Bash and PowerShell semantics cannot drift.
 
-**Files:** Modify `scripts/install-from-remote.sh` and `scripts/install-from-remote.ps1`; test `tests/install-from-remote_test.sh` and `tests/install-from-remote.Tests.ps1`.
+**Files:** Modify `scripts/install-from-remote.sh` and `scripts/install-from-remote.ps1`; test `tests/installer/install-from-remote_test.sh` and `tests/installer/install-from-remote.Tests.ps1`.
 
 **Interfaces:** Consumes the T02 runtime keys. Produces Bash `--jira-api-version`/`--jira-access-token-env` and PowerShell `-JiraApiVersion`/`-JiraAccessTokenEnv`, defaulting to `legacy`/`JIRA_ACCESS_TOKEN`.
 
@@ -781,8 +781,8 @@ legacy: JIRA_BASE_URL + JIRA_API_VERSION=legacy + JIRA_USERNAME + JIRA_PASSWORD
 - [ ] In Bash, capture the selected secret before clearing fixed Jira keys so the default canonical env names work. For 10.7, resolve the selected token env at wrapper runtime; also require it at install time for `--non-interactive` and whenever Codex is selected, matching the existing Bitbucket indirection pattern. Do not read the selected token env at all in legacy mode.
 - [ ] In PowerShell, resolve the selected token env at install time for 10.7, persist/write it only as `JIRA_ACCESS_TOKEN`, and manage the complete Jira fixed-key set so switching modes removes stale opposite-mode credentials and retired `JIRA_PAT`. Do not resolve the selected token env in legacy mode.
 - [ ] Tester covers default and explicit legacy, optional legacy username/password-env, explicit 10.7 with default and custom token-env names, missing/blank token, invalid version/env name, 10.7 plus username rejection, mode switches with stale opposite-mode values, no secret in command output, and proof that `JIRA_PAT` alone never configures 10.7.
-- [ ] Tester runs the Bash suite under Git Bash with `bash tests/install-from-remote_test.sh`; expect exit code 0.
-- [ ] Tester runs the PowerShell suite with `pwsh -NoProfile -File tests/install-from-remote.Tests.ps1`; expect exit code 0 and restored User environment state.
+- [ ] Tester runs the Bash suite under Git Bash with `bash tests/installer/install-from-remote_test.sh`; expect exit code 0.
+- [ ] Tester runs the PowerShell suite with `pwsh -NoProfile -File tests/installer/install-from-remote.Tests.ps1`; expect exit code 0 and restored User environment state.
 - [ ] Implementer runs `go build ./cmd/atlassian-mcp`; expect exit code 0 after installer and runtime changes are integrated.
 
 ### T21: Group Jira 10.7 Source And Tests By Functional Module
@@ -1064,7 +1064,7 @@ verification_plan:
       mandatory: true
       setup: [Run the existing Bash installer suite under Git Bash with isolated fixture destinations and distinct secret sentinels.]
       inputs: Default/explicit legacy, optional legacy username/password-env, 10.7 default/custom access-token-env, invalid version/env name, missing token, retired-key-only, and cross-mode reinstall cases.
-      steps: [Run bash tests/install-from-remote_test.sh; inspect generated wrapper and Codex env without printing secret values.]
+      steps: [Run bash tests/installer/install-from-remote_test.sh; inspect generated wrapper and Codex env without printing secret values.]
       expected_result: Only legacy/10.7 are accepted; default is legacy; legacy never reads/emits a token; 10.7 requires the selected env under the documented runtime/install-time conditions, emits only canonical JIRA_ACCESS_TOKEN, rejects username, clears stale legacy/JIRA_PAT keys, and exposes no secret in output.
       evidence_required: [Bash test output and exit code, sanitized generated-key assertions.]
     - id: VP-024
@@ -1073,7 +1073,7 @@ verification_plan:
       mandatory: true
       setup: [Run the existing PowerShell installer suite with User environment snapshot/restore and distinct secret sentinels.]
       inputs: Default/explicit legacy, optional legacy username/password-env, 10.7 default/custom access-token-env, invalid version/env name, missing token, retired-key-only, and cross-mode reinstall cases.
-      steps: [Run pwsh -NoProfile -File tests/install-from-remote.Tests.ps1; inspect persisted and agent configuration keys without printing secret values; verify cleanup restores the environment.]
+      steps: [Run pwsh -NoProfile -File tests/installer/install-from-remote.Tests.ps1; inspect persisted and agent configuration keys without printing secret values; verify cleanup restores the environment.]
       expected_result: Only legacy/10.7 are accepted; default is legacy; legacy never resolves/persists a token; 10.7 requires the selected env, persists only canonical JIRA_ACCESS_TOKEN, rejects username, clears stale legacy/JIRA_PAT keys, and exposes no secret in output.
       evidence_required: [PowerShell test output and exit code, sanitized persisted/generated-key assertions, environment restoration assertion.]
   execution_order:

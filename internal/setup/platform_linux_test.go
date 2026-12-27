@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chiendao1808/atlassian-mcp/internal/setup/platforms"
+	"github.com/chiendao1808/atlassian-mcp/internal/setup/storage"
 	"golang.org/x/sys/unix"
 )
 
@@ -265,8 +267,8 @@ func TestLinuxUnsafeStorage(t *testing.T) {
 		if os.Geteuid() == 0 {
 			t.Skip("root owns the probe folder")
 		}
-		var unsafe *unsafeError
-		if err := inspectPrivate("/etc", true); !errors.As(err, &unsafe) || unsafe.reason != otherOwner {
+		var unsafe *storage.UnsafeError
+		if err := platforms.InspectPrivate("/etc", true); !errors.As(err, &unsafe) || unsafe.Reason != storage.OtherOwner {
 			t.Fatalf("inspect /etc = %v, want another owner", err)
 		}
 	})
@@ -278,18 +280,18 @@ func TestLinuxUnsafeStorage(t *testing.T) {
 		w := newWorld(t)
 		w.saveSettings(savedDoc("http://127.0.0.1:1"))
 		files := newFileStore(w.home)
-		files.replace = func(string, string) error {
+		files.Replace = func(string, string) error {
 			chmod(t, dirOf(w), 0o500)
 			return errors.New("injected")
 		}
-		err := files.save([]byte(savedDoc("http://127.0.0.1:2")))
+		err := files.Save([]byte(savedDoc("http://127.0.0.1:2")))
 		chmod(t, dirOf(w), 0o700)
-		var left *leftoverError
+		var left *storage.LeftoverError
 		if !errors.As(err, &left) {
 			t.Fatalf("save = %v", err)
 		}
-		if _, statErr := os.Stat(left.path); statErr != nil || !strings.Contains(w.read(w.settings()), "127.0.0.1:1") {
-			t.Fatalf("leftover %q: %v", left.path, statErr)
+		if _, statErr := os.Stat(left.Path); statErr != nil || !strings.Contains(w.read(w.settings()), "127.0.0.1:1") {
+			t.Fatalf("leftover %q: %v", left.Path, statErr)
 		}
 	})
 }

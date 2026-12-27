@@ -1,10 +1,13 @@
-package setup
+//go:build linux
+
+// Package linux holds the operations of setup that work only on Linux: terminal, private files and
+// system.
+package linux
 
 import (
 	"os"
-	"os/exec"
-	"syscall"
 
+	"github.com/chiendao1808/atlassian-mcp/internal/setup/console"
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
@@ -15,22 +18,22 @@ type ttyConsole struct {
 	state *term.State
 }
 
-// openConsole uses the controlling terminal, because an install script may own standard input.
-func openConsole() (console, error) {
+// OpenConsole uses the controlling terminal, because an install script may own standard input.
+func OpenConsole() (console.Device, error) {
 	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
 	if err != nil {
-		return nil, errNoTerminal
+		return nil, console.ErrNoTerminal
 	}
 	fd := int(tty.Fd())
 	state, err := term.GetState(fd)
 	if err != nil {
 		tty.Close()
-		return nil, errNoTerminal
+		return nil, console.ErrNoTerminal
 	}
 	c := &ttyConsole{File: tty, fd: fd, state: state}
 	if err := hideInput(fd); err != nil {
-		_ = c.restore()
-		return nil, errCannotHide
+		_ = c.Restore()
+		return nil, console.ErrCannotHide
 	}
 	return c, nil
 }
@@ -52,12 +55,12 @@ func hideInput(fd int) error {
 	// The kernel reports success even if it applied only a part.
 	mode, err = unix.IoctlGetTermios(fd, unix.TCGETS)
 	if err != nil || mode.Lflag&hidden != 0 {
-		return errCannotHide
+		return console.ErrCannotHide
 	}
 	return nil
 }
 
-func (c *ttyConsole) width() int {
+func (c *ttyConsole) Width() int {
 	width, _, err := term.GetSize(c.fd)
 	if err != nil {
 		return 0
@@ -65,19 +68,7 @@ func (c *ttyConsole) width() int {
 	return width
 }
 
-func (c *ttyConsole) restore() error {
+func (c *ttyConsole) Restore() error {
 	_ = unix.IoctlSetInt(c.fd, unix.TCFLSH, unix.TCIFLUSH)
 	return term.Restore(c.fd, c.state)
 }
-
-// Linux has no stored user environment besides the shell profile, which setup never reads.
-func userEnv(string) string { return "" }
-
-func userPath() (string, error) { return "", nil }
-
-func appendUserPath(string) error { return nil }
-
-func replaceFile(from, to string) error { return os.Rename(from, to) }
-
-// detach keeps Ctrl+C in the terminal from stopping a command halfway.
-func detach(cmd *exec.Cmd) { cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} }

@@ -1,4 +1,6 @@
-package setup
+//go:build windows
+
+package windows
 
 import (
 	"crypto/rand"
@@ -7,10 +9,11 @@ import (
 	"runtime"
 	"unsafe"
 
+	"github.com/chiendao1808/atlassian-mcp/internal/setup/storage"
 	"golang.org/x/sys/windows"
 )
 
-func currentUser() (*windows.SID, error) {
+func CurrentUser() (*windows.SID, error) {
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
 		return nil, err
@@ -21,7 +24,7 @@ func currentUser() (*windows.SID, error) {
 // privateAttributes gives full access to this user only and blocks rules from the parent folder.
 // The owner is explicit, because an administrator would otherwise create files for the group.
 func privateAttributes(inherit string) (*windows.SecurityAttributes, error) {
-	user, err := currentUser()
+	user, err := CurrentUser()
 	if err != nil {
 		return nil, err
 	}
@@ -35,7 +38,7 @@ func privateAttributes(inherit string) (*windows.SecurityAttributes, error) {
 	return attributes, nil
 }
 
-func createPrivateDir(path string) error {
+func CreatePrivateDir(path string) error {
 	attributes, err := privateAttributes("OICI")
 	if err != nil {
 		return err
@@ -49,7 +52,7 @@ func createPrivateDir(path string) error {
 	return err
 }
 
-func createPrivateFile(dir string) (*os.File, error) {
+func CreatePrivateFile(dir string) (*os.File, error) {
 	attributes, err := privateAttributes("")
 	if err != nil {
 		return nil, err
@@ -68,7 +71,7 @@ func createPrivateFile(dir string) (*os.File, error) {
 	return os.NewFile(uintptr(handle), path), nil
 }
 
-func inspectPrivate(path string, dir bool) error {
+func InspectPrivate(path string, dir bool) error {
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return err
@@ -78,9 +81,9 @@ func inspectPrivate(path string, dir bool) error {
 		return err
 	}
 	if attributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || (attributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0) != dir {
-		return &unsafeError{path: path, reason: notPlain}
+		return &storage.UnsafeError{Path: path, Reason: storage.NotPlain}
 	}
-	user, err := currentUser()
+	user, err := CurrentUser()
 	if err != nil {
 		return err
 	}
@@ -94,9 +97,9 @@ func inspectPrivate(path string, dir bool) error {
 		return err
 	}
 	if owner == nil || !owner.Equals(user) {
-		return &unsafeError{path: path, reason: otherOwner}
+		return &storage.UnsafeError{Path: path, Reason: storage.OtherOwner}
 	}
-	open := &unsafeError{path: path, reason: openToOthers}
+	open := &storage.UnsafeError{Path: path, Reason: storage.OpenToOthers}
 	control, _, err := descriptor.Control()
 	if err != nil {
 		return err
@@ -118,7 +121,7 @@ func inspectPrivate(path string, dir bool) error {
 	return nil
 }
 
-func movePrivate(from, to string) error {
+func MovePrivate(from, to string) error {
 	fromPtr, err := windows.UTF16PtrFromString(from)
 	if err != nil {
 		return err

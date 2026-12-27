@@ -52,16 +52,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          scripts=(scripts/install.sh scripts/install-from-remote.sh tests/install_test.sh tests/install-from-remote_test.sh)
+          scripts=(scripts/install.sh scripts/install-from-remote.sh tests/installer/install_test.sh tests/installer/install-from-remote_test.sh)
           for script in "${scripts[@]}"; do bash -n "$script"; done
           shellcheck --version
           shellcheck "${scripts[@]}"
 
       - name: Bash installer tests
-        run: bash tests/install_test.sh
+        run: bash tests/installer/install_test.sh
 
       - name: Old Bash installer tests
-        run: bash tests/install-from-remote_test.sh
+        run: bash tests/installer/install-from-remote_test.sh
 
   quality-windows:
     name: Windows quality
@@ -84,13 +84,13 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          foreach ($scriptPath in @('scripts/install.ps1', 'scripts/install-from-remote.ps1', 'tests/install.Tests.ps1', 'tests/install-from-remote.Tests.ps1')) {
+          foreach ($scriptPath in @('scripts/install.ps1', 'scripts/install-from-remote.ps1', 'tests/installer/install.Tests.ps1', 'tests/installer/install-from-remote.Tests.ps1')) {
             $parseErrors = $null
             [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $scriptPath).Path, [ref]$null, [ref]$parseErrors)
             if (@($parseErrors).Count -gt 0) { throw "$scriptPath does not parse: $($parseErrors[0].Message)" }
           }
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/install.Tests.ps1
-          if ($LASTEXITCODE -ne 0) { throw "tests/install.Tests.ps1 failed with exit code $LASTEXITCODE" }
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/installer/install.Tests.ps1
+          if ($LASTEXITCODE -ne 0) { throw "tests/installer/install.Tests.ps1 failed with exit code $LASTEXITCODE" }
 
       - name: PowerShell analysis and old installer tests
         shell: pwsh
@@ -103,13 +103,13 @@ jobs:
           Install-Module -Name Pester -RequiredVersion 5.7.1 -Scope CurrentUser -Force
           # PSScriptAnalyzer 1.24.0 rejects an Object[] -Path, so analyze paths one at a time.
           $diagnostics = @(
-            foreach ($scriptPath in @('scripts/install.ps1', 'scripts/install-from-remote.ps1', 'tests/install.Tests.ps1', 'tests/install-from-remote.Tests.ps1')) {
+            foreach ($scriptPath in @('scripts/install.ps1', 'scripts/install-from-remote.ps1', 'tests/installer/install.Tests.ps1', 'tests/installer/install-from-remote.Tests.ps1')) {
               Invoke-ScriptAnalyzer -Path $scriptPath -Severity Error
             }
           )
           $diagnostics | Format-Table -AutoSize
           if ($diagnostics.Count -gt 0) { throw "PSScriptAnalyzer reported $($diagnostics.Count) error-severity diagnostic(s)." }
-          Invoke-Pester -Path tests/install-from-remote.Tests.ps1 -CI
+          Invoke-Pester -Path tests/installer/install-from-remote.Tests.ps1 -CI
 
   snapshot:
     name: GoReleaser snapshot

@@ -711,6 +711,113 @@ func TestAliasesOfThisProgramCountAsItself(t *testing.T) {
 	}
 }
 
+// Linux uses every PATH entry as written, also with spaces or tabs around it, and an empty entry
+// is the work folder. Windows trims the entries and skips the empty ones.
+func TestPathWhitespace(t *testing.T) {
+	type fixture struct {
+		folder string                            // of this program, if not the usual one
+		rival  func(w *world, bin string) string // the folder of another program
+		path   func(w *world, bin string) []string
+		want   lookup
+	}
+	inWork := func(w *world, _ string) string { return w.work }
+	var cases map[string]fixture
+	if onWindows {
+		cases = map[string]fixture{
+			"spaces around the folder of this program": {want: findsThis, path: func(_ *world, bin string) []string { return []string{"  " + bin + "  "} }},
+			"empty and blank entries":                  {want: findsThis, rival: inWork, path: func(_ *world, bin string) []string { return []string{"", "   ", bin} }},
+		}
+	} else {
+		asItIs := func(_ *world, bin string) []string { return []string{bin} }
+		cases = map[string]fixture{
+			"another program in a folder with an ending space": {
+				want:  findsOther,
+				rival: func(_ *world, bin string) string { return bin + " " },
+				path:  func(_ *world, bin string) []string { return []string{bin + " ", bin} },
+			},
+			"a missing folder with an ending space": {
+				want: findsNothing,
+				path: func(_ *world, bin string) []string { return []string{bin + " "} },
+			},
+			"this program in a folder with an ending space": {want: findsThis, folder: "bin ", path: asItIs},
+			"this program in a folder with an ending tab":   {want: findsThis, folder: "bin\t", path: asItIs},
+			"a relative folder with a leading space": {
+				want:  findsOther,
+				rival: func(w *world, _ string) string { return filepath.Join(w.work, " rel") },
+				path:  func(_ *world, bin string) []string { return []string{" rel", bin} },
+			},
+			"a folder named by one space": {
+				want:  findsOther,
+				rival: func(w *world, _ string) string { return filepath.Join(w.work, " ") },
+				path:  func(_ *world, bin string) []string { return []string{" ", bin} },
+			},
+			"a missing folder named by one space": {
+				want: findsThis, rival: inWork,
+				path: func(_ *world, bin string) []string { return []string{" ", bin} },
+			},
+			"an empty first entry": {
+				want: findsOther, rival: inWork,
+				path: func(_ *world, bin string) []string { return []string{"", bin} },
+			},
+			"an empty last entry after this program": {
+				want: findsThis, rival: inWork,
+				path: func(_ *world, bin string) []string { return []string{bin, ""} },
+			},
+			"an empty last entry after a missing folder": {
+				want: findsOther, rival: inWork,
+				path: func(w *world, _ string) []string { return []string{filepath.Join(w.home, "missing"), ""} },
+			},
+		}
+	}
+	for name, tc := range cases {
+		prepare := func(t *testing.T) (*world, string) {
+			w, srv := newWorld(t), newFakeServer(t, false)
+			w.saveSettings(savedDoc(srv.URL))
+			if tc.folder != "" {
+				w.exe = filepath.Join(w.home, ".local", tc.folder, filepath.Base(w.exe))
+				w.program(w.exe)
+			}
+			bin := filepath.Dir(w.exe)
+			if tc.rival != nil {
+				w.program(filepath.Join(tc.rival(w, bin), filepath.Base(w.exe)))
+			}
+			w.env["PATH"] = strings.Join(tc.path(w, bin), string(os.PathListSeparator))
+			if onWindows {
+				w.userPath = w.env["PATH"]
+			}
+			if tc.want == findsThis {
+				return w, "atlassian-mcp setup"
+			}
+			return w, w.fullCommand()
+		}
+		t.Run(name+"/now", func(t *testing.T) {
+			w, command := prepare(t)
+			code, screen := w.run(keys(listPrompt, "\x03"))
+			has(t, screen, "To start again, run: "+command+"\n")
+			if code != 130 {
+				t.Fatalf("exit %d\n%s", code, screen)
+			}
+		})
+		t.Run(name+"/later", func(t *testing.T) {
+			w, command := prepare(t)
+			w.found = []string{"codex"}
+			code, screen := w.run(w.projectSteps()...)
+			if code != 0 {
+				t.Fatalf("exit %d\n%s", code, screen)
+			}
+			has(t, screen, "To change settings later, run: "+command+"\n")
+			switch tc.want {
+			case findsThis:
+				lacks(t, screen, "Warning: Another atlassian-mcp", "is not on your PATH")
+			case findsOther:
+				has(t, screen, "\nWarning: Another atlassian-mcp comes first on your PATH. Codex cannot start this one in this\nproject until ")
+			default:
+				has(t, screen, "\nWarning: atlassian-mcp is not on your PATH. Codex cannot start it in this\nproject until ")
+			}
+		})
+	}
+}
+
 // The notice for a project names the agents that were registered, in the order of setup.
 func TestProjectNoticeNamesTheRegisteredAgents(t *testing.T) {
 	for name, tc := range map[string]struct {

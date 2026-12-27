@@ -56,8 +56,11 @@ func (s *session) findByName(list string) lookup {
 		extensions = strings.Split(cmp.Or(s.getenv("PATHEXT"), ".COM;.EXE;.BAT;.CMD"), ";")
 	}
 	for _, dir := range filepath.SplitList(list) {
-		if dir = strings.TrimSpace(dir); dir == "" && onWindows {
-			continue
+		// Linux shells use each entry as written, and an empty one means the work folder.
+		if onWindows {
+			if dir = strings.TrimSpace(dir); dir == "" {
+				continue
+			}
 		}
 		if !filepath.IsAbs(dir) {
 			dir = filepath.Join(s.workDir, dir)

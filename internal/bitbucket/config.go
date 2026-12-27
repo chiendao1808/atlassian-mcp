@@ -29,18 +29,14 @@ func LoadConfig(getenv func(string) string, shared config.Shared) (Config, bool,
 	if rawBase == "" || project == "" || token == "" {
 		return Config{}, true, fmt.Errorf("BITBUCKET_BASE_URL, BITBUCKET_PROJECT_KEY, and BITBUCKET_BEARER_TOKEN are required")
 	}
-	// Trimmed as text, because a change of the parsed path would lose its escapes. The end of a query
-	// or fragment stays, so that the check below still refuses it.
-	if !strings.ContainsAny(rawBase, "?#") {
-		rawBase = strings.TrimRight(rawBase, "/")
-	}
-	u, err := url.Parse(rawBase)
+	u, err := config.ParseBaseURL(rawBase)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return Config{}, true, fmt.Errorf("BITBUCKET_BASE_URL must be an http or https URL")
 	}
 	if u.RawQuery != "" || u.Fragment != "" {
 		return Config{}, true, fmt.Errorf("BITBUCKET_BASE_URL must not include query or fragment")
 	}
+	config.TrimPathSlashes(u)
 	if shared.TLSVerify && ca != "" {
 		if _, err := os.Stat(ca); err != nil {
 			return Config{}, true, fmt.Errorf("BITBUCKET_CA_FILE is not readable")

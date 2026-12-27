@@ -687,7 +687,7 @@ Transition execution:
 
 ### 9.1 URL construction
 
-- Normalize `JIRA_BASE_URL` once, preserving a context path such as `/jira`.
+- Normalize `JIRA_BASE_URL` once, preserving a context path such as `/jira`. Keep valid percent escapes in the base path as written.
 - Reject query strings and fragments in the configured base URL.
 - Avoid double slashes between base path and `/rest/api/2`.
 - Encode path segments without encoding the `/rest/api/2` structure.

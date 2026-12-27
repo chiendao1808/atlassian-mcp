@@ -129,7 +129,11 @@ func (p *product) echo(text string) (whole, part bool) {
 }
 
 func getJSON(ctx context.Context, client *http.Client, limit int64, p *product, path string, out any) probeResult {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(p.url, "/")+path, nil)
+	base, err := config.ParseBaseURL(p.url)
+	if err != nil {
+		return probeResult{outcome: unreachable}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(base.String(), "/")+path, nil)
 	if err != nil {
 		return probeResult{outcome: unreachable}
 	}
@@ -174,7 +178,7 @@ func getJSON(ctx context.Context, client *http.Client, limit int64, p *product, 
 // originOf returns the parts of an address that S09 may show. It normalizes them like the redirect
 // guard in the transport.
 func originOf(raw string) transport.RedirectError {
-	u, err := url.Parse(raw)
+	u, err := config.ParseBaseURL(raw)
 	if err != nil {
 		return transport.RedirectError{}
 	}
@@ -235,11 +239,14 @@ func showOrigin(o transport.RedirectError) string {
 	return shown
 }
 
-// sameServer compares addresses the way credentials are bound to them. Only a slash at the end
-// and the spelling of the host and default port do not count.
+// sameServer compares addresses the way credentials are bound to them. Whitespace around the
+// address, slashes at the end and the spelling of the scheme, host and port do not count. Other
+// spellings match only if they give the same escaped request path: a raw space equals %20 and é
+// equals %C3%A9, but A and %41 differ. An encoded slash is not a slash: it leads to another path,
+// which must not get the credential.
 func sameServer(a, b string) bool {
 	path := func(raw string) string {
-		u, err := url.Parse(raw)
+		u, err := config.ParseBaseURL(raw)
 		if err != nil {
 			return raw
 		}

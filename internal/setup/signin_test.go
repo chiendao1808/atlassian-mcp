@@ -154,6 +154,34 @@ func TestBlockedRedirect(t *testing.T) {
 	}
 }
 
+// A space after the address of a team does not change the origin that setup shows, neither for the
+// http warning nor for a blocked redirect.
+func TestMixedURLOriginWithASpaceAfterTheAddress(t *testing.T) {
+	w, srv, target := newWorld(t), newFakeServer(t, false), newFakeServer(t, false)
+	targets := recordTargets(srv)
+	record := srv.override
+	srv.override = func(rw http.ResponseWriter, r *http.Request) bool {
+		record(rw, r)
+		http.Redirect(rw, r, target.URL+"/login", http.StatusFound)
+		return true
+	}
+	base := srv.URL + "/my wiki%2F "
+	team := w.template(`{"version":1,"jira":{"url":"` + base + `","apiVersion":"10.7"}}`)
+	code, screen := w.run(
+		ask(templateAsk, team), ask(listPrompt, ""),
+		ask("Token: ", jiraToken),
+		keys("Jira URL (none = do not use Jira): ", "\x03"),
+	)
+	has(t, screen,
+		"Warning: The Jira URL uses http. Your credentials are sent without encryption.\n",
+		"Jira ("+base+")\n",
+		"    from  "+srv.URL+"\n    to    "+target.URL+"\n",
+	)
+	if got := targets(); code != 130 || !slices.Equal(got, []string{"/my%20wiki%2F/rest/api/2/myself"}) || len(target.seen()) != 0 {
+		t.Fatalf("exit %d, requests %q, %d requests to the target\n%s", code, got, len(target.seen()), screen)
+	}
+}
+
 // S10, S11 and A9: certificate failure with verification on.
 func TestUntrustedCertificate(t *testing.T) {
 	srv := newFakeServer(t, true)
@@ -472,56 +500,359 @@ func recordTargets(srv *fakeServer) func() []string {
 	}
 }
 
-// Sign-in and the clients that the agents start send the same context path to the server.
+// Sign-in and the clients that the agents start send the same context path to the server, and the
+// address stays as the user or the team wrote it.
 func TestContextPathIsTheSameForSetupAndClients(t *testing.T) {
-	for name, tc := range map[string]struct{ suffix, prefix string }{
-		"encoded slash":                  {"/a%2Fb", "/a%2Fb"},
-		"encoded slash and ending slash": {"/a%2Fb/", "/a%2Fb"},
-		"space":                          {"/my wiki", "/my%20wiki"},
-		"encoded percent sign":           {"/a%25b", "/a%25b"},
-		"encoded escape":                 {"/a%252Fb", "/a%252Fb"},
-		"plain":                          {"", ""},
+	for name, tc := range map[string]struct {
+		suffix, prefix string
+		team           bool // the address comes from a team template
+	}{
+		"encoded slash":                         {suffix: "/a%2Fb", prefix: "/a%2Fb"},
+		"encoded slash and ending slash":        {suffix: "/a%2Fb/", prefix: "/a%2Fb"},
+		"space":                                 {suffix: "/my wiki", prefix: "/my%20wiki"},
+		"encoded percent sign":                  {suffix: "/a%25b", prefix: "/a%25b"},
+		"encoded escape":                        {suffix: "/a%252Fb", prefix: "/a%252Fb"},
+		"plain":                                 {},
+		"space, encoded slash and ending slash": {suffix: "/my wiki%2F/", prefix: "/my%20wiki%2F"},
+		"space before an encoded slash":         {suffix: "/my wiki%2Fb", prefix: "/my%20wiki%2Fb"},
+		"accented letter before encoded slash":  {suffix: "/é%2Fb", prefix: "/%C3%A9%2Fb"},
+		"space after a team address":            {suffix: "/wiki ", prefix: "/wiki", team: true},
+		"space inside, before the ending slash": {suffix: "/wiki /", prefix: "/wiki%20"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w, srv := newWorld(t), newFakeServer(t, false)
 			targets := recordTargets(srv)
 			base := srv.URL + tc.suffix
-			w.saveSettings(`{"version":1,"tlsVerify":false,
+			steps := []step{ask(listPrompt, "")}
+			if tc.team {
+				team := w.template(`{"version":1,"jira":{"url":"` + base + `","apiVersion":"10.7"},"confluence":{"url":"` + base +
+					`"},"bitbucket":{"url":"` + base + `","projectKey":"APP"}}`)
+				steps = []step{ask(templateAsk, team), ask(listPrompt, ""), ask("Token: ", jiraToken),
+					ask("[lee]: ", ""), ask("Password: ", password), ask("Token: ", bbToken)}
+			} else {
+				w.saveSettings(`{"version":1,"tlsVerify":false,
 "jira":{"url":"` + base + `","apiVersion":"10.7","token":"` + jiraToken + `"},
 "confluence":{"url":"` + base + `","username":"lee","password":"` + password + `"},
 "bitbucket":{"url":"` + base + `","projectKey":"APP","token":"` + bbToken + `","userSlug":"lee"}}`)
-			code, screen := w.run(script([]step{ask(listPrompt, ""), ask("(none = no agents): ", "none"), ask(savePrompt, "")}, pathAnswer("n"))...)
+			}
+			code, screen := w.run(script(steps, []step{ask("(none = no agents): ", "none"), ask(savePrompt, "")}, pathAnswer("n"))...)
 			want := []string{
 				tc.prefix + "/rest/api/2/myself",
 				tc.prefix + "/rest/api/user/current",
 				tc.prefix + "/rest/api/1.0/dashboard/pull-requests?limit=1",
 			}
-			if got := targets(); code != 0 || !slices.Equal(got, want) {
-				t.Fatalf("setup: exit %d, requests %q, want %q\n%s", code, got, want, screen)
+			if code != 0 {
+				t.Fatalf("exit %d\n%s", code, screen)
 			}
+			// A wrong request of setup must not hide what the clients send.
+			if got := targets(); !slices.Equal(got, want) {
+				t.Errorf("setup: requests %q, want %q", got, want)
+			}
+			has(t, screen, "Jira ("+base+")\n", "Confluence ("+base+")\n", "Bitbucket ("+base+")\n")
 
 			file := w.saved()
-			shared, _, err := config.LoadShared(file.Lookup)
-			if err != nil {
-				t.Fatal(err)
+			if file.Jira.URL != base || file.Confluence.URL != base || file.Bitbucket.URL != base {
+				t.Errorf("saved %q, %q and %q, want %q", file.Jira.URL, file.Confluence.URL, file.Bitbucket.URL, base)
 			}
-			jiraConfig, _, jiraErr := jira.LoadConfig(file.Lookup, shared)
-			confluenceConfig, _, confluenceErr := confluence.LoadConfig(file.Lookup, shared)
-			bitbucketConfig, _, bitbucketErr := bitbucket.LoadConfig(file.Lookup, shared)
+			env := map[string]string{
+				"JIRA_BASE_URL": base, "JIRA_API_VERSION": "10.7", "JIRA_ACCESS_TOKEN": jiraToken,
+				"CONFLUENCE_BASE_URL": base,
+				"BITBUCKET_BASE_URL":  base, "BITBUCKET_PROJECT_KEY": "APP", "BITBUCKET_BEARER_TOKEN": bbToken,
+			}
+			for source, lookup := range map[string]func(string) string{
+				"file":        file.Lookup,
+				"environment": func(name string) string { return env[name] },
+			} {
+				shared, _, err := config.LoadShared(lookup)
+				if err != nil {
+					t.Fatal(err)
+				}
+				jiraConfig, _, jiraErr := jira.LoadConfig(lookup, shared)
+				confluenceConfig, _, confluenceErr := confluence.LoadConfig(lookup, shared)
+				bitbucketConfig, _, bitbucketErr := bitbucket.LoadConfig(lookup, shared)
+				if err := errors.Join(jiraErr, confluenceErr, bitbucketErr); err != nil {
+					t.Fatal(err)
+				}
+				ctx, cred := context.Background(), auth.NewCredential("lee", password)
+				err = errors.Join(
+					jiraclient.New(jiraConfig.BaseURL.String(), srv.Client(), 0).GetJSON(ctx, cred, "myself", nil, nil),
+					confluenceclient.New(confluenceConfig.BaseURL.String(), srv.Client(), 0).GetJSON(ctx, cred, "user/current", nil, nil),
+					bitbucketclient.New(bitbucketConfig.BaseURL.String(), "APP", bbToken, srv.Client(), 0, bitbucketclient.Options{}).
+						DoJSON(ctx, http.MethodGet, bitbucketclient.Endpoint{Path: "/dashboard/pull-requests"}, map[string][]string{"limit": {"1"}}, nil, nil),
+				)
+				if got := targets(); err != nil || !slices.Equal(got, want) {
+					t.Errorf("clients from the %s: requests %q, want %q (%v)", source, got, want, err)
+				}
+			}
+		})
+	}
+}
+
+// An address that is not valid is refused by the file, the environment and the dialogue, and
+// nothing is sent to it.
+func TestContextPathRefusesInvalidAddresses(t *testing.T) {
+	const (
+		notValid = "is not a valid URL"
+		scheme   = "must start with https:// or http://"
+		extra    = "must not include a user name, query or fragment"
+	)
+	escapes := []string{"/a%zz", "/a b%zz", "/a%", "/a b%2", "/50% b"}
+	for _, suffix := range escapes {
+		base := "https://wiki.example" + suffix
+		file := &config.File{
+			Version:    config.FileVersion,
+			Jira:       &config.Jira{URL: base, APIVersion: "10.7", Token: jiraToken},
+			Confluence: &config.Confluence{URL: base},
+			Bitbucket:  &config.Bitbucket{URL: base, ProjectKey: "APP", Token: bbToken},
+		}
+		if got := file.ModuleErrors(); len(got) != 3 || got[0].Reason != notValid || got[1].Reason != notValid || got[2].Reason != notValid {
+			t.Errorf("file with %q: %v", suffix, got)
+		}
+		env := map[string]string{
+			"JIRA_BASE_URL": base, "CONFLUENCE_BASE_URL": base,
+			"BITBUCKET_BASE_URL": base, "BITBUCKET_PROJECT_KEY": "APP", "BITBUCKET_BEARER_TOKEN": bbToken,
+		}
+		lookup := func(name string) string { return env[name] }
+		_, _, jiraErr := jira.LoadConfig(lookup, config.Shared{})
+		_, _, confluenceErr := confluence.LoadConfig(lookup, config.Shared{})
+		_, _, bitbucketErr := bitbucket.LoadConfig(lookup, config.Shared{})
+		if jiraErr == nil || confluenceErr == nil || bitbucketErr == nil {
+			t.Errorf("environment with %q: %v, %v, %v", suffix, jiraErr, confluenceErr, bitbucketErr)
+		}
+	}
+
+	w, srv := newWorld(t), newFakeServer(t, false)
+	w.saveSettings(`{"version":1,"confluence":{"url":"` + srv.URL + `/wiki"}}`)
+	steps := []step{ask(listPrompt, "2")}
+	type refusal struct{ address, reason string }
+	refusals := []refusal{
+		{"ftp" + strings.TrimPrefix(srv.URL, "http") + "/wiki", scheme},
+		{srv.URL + "/wiki?q=1", extra},
+		{srv.URL + "/wiki#part", extra},
+		{strings.Replace(srv.URL, "://", "://lee@", 1) + "/wiki", extra},
+	}
+	for _, suffix := range escapes {
+		refusals = append(refusals, refusal{srv.URL + suffix, notValid})
+	}
+	var want strings.Builder
+	for _, r := range refusals {
+		steps = append(steps, ask("]: ", r.address))
+		want.WriteString("The URL " + r.reason + ".\n")
+	}
+	code, screen := w.run(append(steps, keys("]: ", "\x03"))...)
+	var got strings.Builder
+	for line := range strings.Lines(screen) {
+		if _, message, found := strings.Cut(line, "The URL "); found {
+			got.WriteString("The URL " + strings.TrimRight(message, "\r\n") + "\n")
+		}
+	}
+	if code != 130 || got.String() != want.String() || len(srv.seen()) != 0 {
+		t.Fatalf("exit %d, %d requests\n%s", code, len(srv.seen()), screen)
+	}
+}
+
+// A question mark or number sign with nothing after it is accepted from the environment. The
+// clients then send the targets that they sent before.
+func TestContextPathWithABareQueryOrFragment(t *testing.T) {
+	for _, tc := range []struct{ suffix, prefix, query string }{
+		{"?", "", "?"},
+		{"/?", "", "?"},
+		{"/wiki?", "/wiki", "?"},
+		{"/wiki/?", "/wiki", "?"},
+		{"/wiki//?", "/wiki", "?"},
+		{"/a%2Fb/?", "/a%2Fb", "?"},
+		{"#", "", ""},
+		{"/#", "", ""},
+		{"/wiki#", "/wiki", ""},
+		{"/wiki/#", "/wiki", ""},
+		{"/wiki/?#", "/wiki", "?"},
+	} {
+		t.Run(tc.suffix, func(t *testing.T) {
+			srv := newFakeServer(t, false)
+			targets := recordTargets(srv)
+			base := srv.URL + tc.suffix
+			env := map[string]string{
+				"JIRA_BASE_URL": base, "CONFLUENCE_BASE_URL": base,
+				"BITBUCKET_BASE_URL": base, "BITBUCKET_PROJECT_KEY": "APP", "BITBUCKET_BEARER_TOKEN": bbToken,
+			}
+			lookup := func(name string) string { return env[name] }
+			jiraConfig, _, jiraErr := jira.LoadConfig(lookup, config.Shared{})
+			confluenceConfig, _, confluenceErr := confluence.LoadConfig(lookup, config.Shared{})
+			bitbucketConfig, _, bitbucketErr := bitbucket.LoadConfig(lookup, config.Shared{})
 			if err := errors.Join(jiraErr, confluenceErr, bitbucketErr); err != nil {
 				t.Fatal(err)
 			}
 			ctx, cred := context.Background(), auth.NewCredential("lee", password)
-			err = errors.Join(
+			err := errors.Join(
 				jiraclient.New(jiraConfig.BaseURL.String(), srv.Client(), 0).GetJSON(ctx, cred, "myself", nil, nil),
 				confluenceclient.New(confluenceConfig.BaseURL.String(), srv.Client(), 0).GetJSON(ctx, cred, "user/current", nil, nil),
 				bitbucketclient.New(bitbucketConfig.BaseURL.String(), "APP", bbToken, srv.Client(), 0, bitbucketclient.Options{}).
 					DoJSON(ctx, http.MethodGet, bitbucketclient.Endpoint{Path: "/dashboard/pull-requests"}, map[string][]string{"limit": {"1"}}, nil, nil),
 			)
-			if got := targets(); !slices.Equal(got, want) {
-				t.Fatalf("clients: requests %q, want %q (%v)", got, want, err)
+			want := []string{
+				tc.prefix + "/rest/api/2/myself" + tc.query,
+				tc.prefix + "/rest/api/user/current" + tc.query,
+				tc.prefix + "/rest/api/1.0/dashboard/pull-requests?limit=1",
+			}
+			if got := targets(); err != nil || !slices.Equal(got, want) {
+				t.Errorf("requests %q, want %q (%v)", got, want, err)
 			}
 		})
+	}
+}
+
+// Only spellings of the same address share a credential. An encoded slash is not a slash, also in
+// an address that has to be encoded in other places.
+func TestMixedURLComparison(t *testing.T) {
+	const host = "https://wiki.example"
+	for _, tc := range []struct {
+		a, b string
+		same bool
+	}{
+		{host + "/wiki", "HTTPS://WIKI.Example:443/wiki//", true},
+		{host + "/my wiki", host + "/my%20wiki", true},
+		{host + "/é", host + "/%C3%A9", true},
+		{host + "/my wiki%2F", host + "/my wiki%2F/", true},
+		{host + "/my wiki%2F", host + "/my%20wiki%2F", true},
+		{host + "/é%2Fb", host + "/%C3%A9%2Fb", true},
+		{host + "/wiki ", host + "/wiki", true},
+		{" " + host + "/wiki\t", host + "/wiki", true},
+		{host + "/wiki", "http://wiki.example/wiki", false},
+		{host + "/wiki", "https://other.example/wiki", false},
+		{host + "/wiki", "https://wiki.example:8443/wiki", false},
+		{host + "/wiki", host + "/Wiki", false},
+		{host + "/wiki /", host + "/wiki", false},
+		{host + "/a%2Fb", host + "/a/b", false},
+		{host + "/a%252Fb", host + "/a%2Fb", false},
+		{host + "/a;b", host + "/a%3Bb", false},
+		{host + "/a%2fb", host + "/a%2Fb", false},
+		{host + "/%41", host + "/A", false},
+		{host + "/my wiki%2F", host + "/my wiki", false},
+		{host + "/my wiki%2Fb", host + "/my wiki/b", false},
+		{host + "/a b%252Fc", host + "/a b%2Fc", false},
+		{host + "/a b;c", host + "/a b%3Bc", false},
+		{host + "/a b%2fc", host + "/a b%2Fc", false},
+		{host + "/a b%41", host + "/a bA", false},
+	} {
+		if got := sameServer(tc.a, tc.b); got != tc.same {
+			t.Errorf("sameServer(%q, %q) = %t", tc.a, tc.b, got)
+		}
+		if got := sameServer(tc.b, tc.a); got != tc.same {
+			t.Errorf("sameServer(%q, %q) = %t", tc.b, tc.a, got)
+		}
+	}
+}
+
+// promptAfterScript keeps the first prompt that follows the script and cancels there. It accepts
+// an offer from the environment instead, so that a wrong offer shows the request that it causes.
+type promptAfterScript struct {
+	*scriptConsole
+	next *string
+}
+
+func (c promptAfterScript) Write(p []byte) (int, error) {
+	n, err := c.scriptConsole.Write(p)
+	c.mu.Lock()
+	screen := c.screen.String()
+	after := len(c.steps) == 0 && len(screen) > c.at
+	c.mu.Unlock()
+	if after && strings.HasSuffix(string(p), ": ") {
+		prompt := screen[strings.LastIndex(screen, "\n")+1:]
+		if *c.next == "" {
+			*c.next = prompt
+		}
+		if strings.HasSuffix(prompt, "Use it? [Y/n]: ") {
+			c.in <- []byte("\r")
+		} else {
+			c.in <- []byte("\x03")
+		}
+	}
+	return n, err
+}
+
+// runToNextPrompt plays the script like run and returns the prompt that comes after it.
+func runToNextPrompt(w *world, steps ...step) (code int, screen, next string) {
+	w.t.Helper()
+	con := &scriptConsole{steps: steps, in: make(chan []byte, len(steps)+8), done: make(chan struct{})}
+	w.con = con
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	w.cancel = cancel
+	sys := w.system(con)
+	sys.openConsole = func() (console.Device, error) { return promptAfterScript{con, &next}, nil }
+	code = sys.run(ctx, io.Discard)
+	con.mu.Lock()
+	defer con.mu.Unlock()
+	screen = con.screen.String()
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) || len(con.steps) > 0 {
+		w.t.Fatalf("script stopped (exit %d)\n%s", code, screen)
+	}
+	return code, screen, next
+}
+
+// A saved or environment credential goes to another spelling of its address, but never to another
+// context path: not after a direct edit, not through a third address and not from the environment.
+func TestMixedURLNeedsItsOwnCredential(t *testing.T) {
+	const dropped = "The saved Confluence password is for the old URL. You will enter a new one in step 2.\n"
+	for name, tc := range map[string]struct {
+		from, to string
+		same     bool
+	}{
+		"encoded slash after a space": {from: "/my wiki", to: "/my wiki%2F"},
+		"slash or encoded slash":      {from: "/team a/b", to: "/team a%2Fb"},
+		"raw or encoded space":        {from: "/my wiki", to: "/my%20wiki", same: true},
+	} {
+		for _, route := range []string{"edited", "changed through another address", "environment"} {
+			t.Run(name+"/"+route, func(t *testing.T) {
+				w, srv := newWorld(t), newFakeServer(t, false)
+				targets := recordTargets(srv)
+				from, to := srv.URL+tc.from, srv.URL+tc.to
+				edit := func(old, address string) []step {
+					return []step{ask(listPrompt, "2"), ask("Confluence URL (none = do not use Confluence) ["+old+"]: ", address)}
+				}
+				var steps []step
+				fresh := "  User name (press Enter to sign in later): "
+				switch route {
+				case "edited":
+					steps = edit(from, to)
+				case "changed through another address":
+					steps = script(edit(from, srv.URL+"/other"), edit(srv.URL+"/other", to))
+				case "environment":
+					w.env["JIRA_BASE_URL"], w.env["JIRA_ACCESS_TOKEN"] = from, jiraToken
+					team := w.template(`{"version":1,"jira":{"url":"` + to + `","apiVersion":"10.7"}}`)
+					steps = []step{ask(templateAsk, team)}
+					fresh = "  Token: "
+				}
+				if route != "environment" {
+					w.saveSettings(`{"version":1,"tlsVerify":false,"confluence":{"url":"` + from + `","username":"lee","password":"` + password + `"}}`)
+				}
+				code, screen, next := runToNextPrompt(w, append(steps, ask(listPrompt, ""))...)
+				if code != 130 {
+					t.Fatalf("exit %d\n%s", code, screen)
+				}
+				sent := targets()
+				if tc.same {
+					if len(sent) != 1 || len(srv.seen()) != 1 || strings.HasSuffix(srv.seen()[0], " ") || next == fresh {
+						t.Errorf("requests %q, next prompt %q: the credential must stay usable\n%s", sent, next, screen)
+					}
+					if route == "edited" {
+						lacks(t, screen, dropped)
+					}
+					return
+				}
+				if len(sent) != 0 {
+					t.Errorf("requests %q with a credential of %q", sent, tc.from)
+				}
+				if next != fresh {
+					t.Errorf("next prompt %q, want %q", next, fresh)
+				}
+				if route == "environment" {
+					lacks(t, screen, "Found JIRA_ACCESS_TOKEN")
+				} else {
+					has(t, screen, dropped)
+				}
+			})
+		}
 	}
 }
 

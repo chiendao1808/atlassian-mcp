@@ -384,10 +384,11 @@ require_no_unmanaged_codex_table() {
   local path="$1"
   local conflict
   [[ -f "$path" ]] || return 0
+  # A quoted key can start with a bracket too, so look for a header before the quotes are removed.
   conflict="$(unmanaged_codex_lines "$path" | awk '
-    { gsub(/["\047 \t]/, "") }
-    /^\[mcp_servers\.atlassian[].]/ { entry = 1 }
-    /^\[/ { table = $0; next }
+    { header = ($0 ~ /^[ \t]*\[/); gsub(/["\047 \t]/, "") }
+    header && /^\[mcp_servers\.atlassian[].]/ { entry = 1 }
+    header { table = $0; next }
     table == "" && /^mcp_servers=/ { inline = 1 }
     table == "" && /^mcp_servers\.atlassian[.=]/ { entry = 1 }
     table ~ /^\[mcp_servers\]/ && /^atlassian[.=]/ { entry = 1 }

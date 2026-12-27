@@ -1,7 +1,10 @@
 package setup
 
 import (
+	"encoding/base64"
 	"errors"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -342,7 +345,16 @@ func TestAnotherProgramOnPath(t *testing.T) {
 				path = []string{other, dir}
 			}
 			w.env["PATH"] = strings.Join(path, string(os.PathListSeparator))
-			w.userPath = dir // so Windows does not ask
+			if onWindows {
+				// New terminals read the stored values, the machine part first. This terminal finds
+				// this program also where a new one would not.
+				if tc.otherFirst {
+					w.machinePath, w.userPath = other, dir
+					w.env["PATH"] = dir
+				} else {
+					w.userPath = w.env["PATH"]
+				}
+			}
 			code, screen := w.run(
 				ask(listPrompt, ""), ask(savePrompt, "2"), ask("Choose [1]: ", "2"), ask("Project folder ["+w.work+"]: ", ""), ask(savePrompt, ""),
 			)
@@ -527,4 +539,520 @@ func TestFailedSaveClaimsOnlyWhatIsTrue(t *testing.T) {
 			}
 		})
 	}
+}
+
+// projectSteps saves the settings and registers the found agents for the work folder.
+func (w *world) projectSteps() []step {
+	return []step{ask(listPrompt, ""), ask(savePrompt, "2"), ask("Choose [1]: ", "2"), ask("Project folder ["+w.work+"]: ", ""), ask(savePrompt, "")}
+}
+
+// program writes a file that a terminal can run.
+func (w *world) program(path string) {
+	w.t.Helper()
+	w.write(path, "program")
+	if err := os.Chmod(path, 0o755); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// fullCommand runs this program by its path.
+func (w *world) fullCommand() string {
+	if onWindows {
+		return `& "` + w.exe + `" setup`
+	}
+	return "~/.local/bin/" + filepath.Base(w.exe) + " setup"
+}
+
+// The first runnable file of the name in one folder decides what the name starts.
+func TestFirstRunnableFileDecidesTheCommand(t *testing.T) {
+	type fixture struct {
+		program, sibling, extensions string
+		mine                         bool // a terminal starts this program by its name
+	}
+	cases := map[string]fixture{
+		"only a file named exe": {program: "atlassian-mcp.exe"},
+		"the plain name":        {program: "atlassian-mcp", mine: true},
+	}
+	if onWindows {
+		cases = map[string]fixture{
+			"a com file comes first":   {program: "atlassian-mcp.exe", sibling: "atlassian-mcp.com"},
+			"the exe file comes first": {program: "atlassian-mcp.exe", sibling: "atlassian-mcp.com", extensions: ".EXE;.COM", mine: true},
+		}
+	}
+	for name, tc := range cases {
+		prepare := func(t *testing.T) (*world, string) {
+			w, srv := newWorld(t), newFakeServer(t, false)
+			w.saveSettings(savedDoc(srv.URL))
+			dir := filepath.Join(w.home, ".local", "bin")
+			// Only the files of this case may be in the folder.
+			if err := os.Remove(w.exe); err != nil {
+				t.Fatal(err)
+			}
+			w.exe = filepath.Join(dir, tc.program)
+			w.program(w.exe)
+			if tc.sibling != "" {
+				w.program(filepath.Join(dir, tc.sibling))
+			}
+			w.env["PATH"], w.env["PATHEXT"] = dir, tc.extensions
+			w.userPath = dir // so Windows does not ask
+			if tc.mine {
+				return w, "atlassian-mcp setup"
+			}
+			return w, w.fullCommand()
+		}
+
+		t.Run(name+"/now", func(t *testing.T) {
+			w, command := prepare(t)
+			code, screen := w.run(keys(listPrompt, "\x03"))
+			has(t, screen, "To start again, run: "+command+"\n")
+			if code != 130 {
+				t.Fatalf("exit %d\n%s", code, screen)
+			}
+		})
+
+		t.Run(name+"/later", func(t *testing.T) {
+			w, command := prepare(t)
+			w.found = []string{"codex"}
+			code, screen := w.run(w.projectSteps()...)
+			if code != 0 {
+				t.Fatalf("exit %d\n%s", code, screen)
+			}
+			has(t, screen, "To change settings later, run: "+command+"\n")
+			switch {
+			case tc.mine:
+				lacks(t, screen, "Warning: Another atlassian-mcp", "is not on your PATH")
+			case onWindows:
+				has(t, screen,
+					"\nWarning: Another atlassian-mcp comes first on your PATH. Codex cannot start this one in this\nproject until this folder comes first on your PATH:\n  "+filepath.Dir(w.exe)+"\n",
+					"  1. Put the folder above first on your PATH, then open a new terminal.\n")
+			default:
+				has(t, screen,
+					"\nWarning: atlassian-mcp is not on your PATH. Codex cannot start it in this\nproject until you add this line to your shell profile (for example ~/.bashrc):\n  export PATH=\"$HOME/.local/bin:$PATH\"\n",
+					"  1. Add the line above, then open a new terminal.\n")
+			}
+		})
+	}
+}
+
+// A link to the folder, another spelling of it or an empty entry still starts this program.
+func TestAliasesOfThisProgramCountAsItself(t *testing.T) {
+	// Each case returns the PATH that leads to the alias.
+	cases := map[string]struct {
+		path func(t *testing.T, w *world) string
+		mine bool
+	}{
+		"a link to the folder": {mine: true, path: func(t *testing.T, w *world) string {
+			link := filepath.Join(w.home, "shortcut")
+			linkDir(t, filepath.Dir(w.exe), link)
+			return link
+		}},
+	}
+	if onWindows {
+		cases["quotes and another letter case"] = struct {
+			path func(t *testing.T, w *world) string
+			mine bool
+		}{mine: true, path: func(_ *testing.T, w *world) string { return `"` + strings.ToUpper(filepath.Dir(w.exe)) + `"` }}
+	} else {
+		// An empty entry is the work folder.
+		empty := string(os.PathListSeparator) + filepath.Join(os.TempDir(), "no-program-here")
+		cases["an empty entry with a link to this program"] = struct {
+			path func(t *testing.T, w *world) string
+			mine bool
+		}{mine: true, path: func(t *testing.T, w *world) string {
+			linkDir(t, w.exe, filepath.Join(w.work, "atlassian-mcp"))
+			return empty
+		}}
+		cases["an empty entry with another program"] = struct {
+			path func(t *testing.T, w *world) string
+			mine bool
+		}{path: func(_ *testing.T, w *world) string {
+			w.program(filepath.Join(w.work, "atlassian-mcp"))
+			return empty + string(os.PathListSeparator) + filepath.Dir(w.exe)
+		}}
+	}
+	for name, tc := range cases {
+		prepare := func(t *testing.T) (*world, string) {
+			w, srv := newWorld(t), newFakeServer(t, false)
+			w.saveSettings(savedDoc(srv.URL))
+			w.env["PATH"] = tc.path(t, w)
+			if onWindows {
+				w.userPath = w.env["PATH"]
+			}
+			if tc.mine {
+				return w, "atlassian-mcp setup"
+			}
+			return w, w.fullCommand()
+		}
+		t.Run(name+"/now", func(t *testing.T) {
+			w, command := prepare(t)
+			code, screen := w.run(keys(listPrompt, "\x03"))
+			has(t, screen, "To start again, run: "+command+"\n")
+			if code != 130 {
+				t.Fatalf("exit %d\n%s", code, screen)
+			}
+		})
+		t.Run(name+"/later", func(t *testing.T) {
+			w, command := prepare(t)
+			w.found = []string{"codex"}
+			// Windows asks to add the folder if the stored PATH names it only through a link.
+			var answer []step
+			if onWindows && name == "a link to the folder" {
+				answer = []step{ask("[Y/n]: ", "n")}
+			}
+			code, screen := w.run(script(w.projectSteps(), answer)...)
+			has(t, screen, "To change settings later, run: "+command+"\n")
+			if tc.mine {
+				lacks(t, screen, "Warning: Another atlassian-mcp", "is not on your PATH")
+			}
+			if code != 0 {
+				t.Fatalf("exit %d\n%s", code, screen)
+			}
+		})
+	}
+}
+
+// The notice for a project names the agents that were registered, in the order of setup.
+func TestProjectNoticeNamesTheRegisteredAgents(t *testing.T) {
+	for name, tc := range map[string]struct {
+		found []string
+		fail  string // the file of this name cannot be written
+		none  bool   // the user chooses no agents
+		names string // empty: no notice
+		ready string
+		code  int
+	}{
+		"one agent":  {found: []string{"codex"}, names: "Codex"},
+		"two agents": {found: []string{"claude", "codex"}, names: "Claude Code and Codex"},
+		"all agents": {found: []string{"claude", "codex", "cursor", "kiro", "omp"}, names: "Claude Code, Codex, Cursor, Kiro and OMP"},
+		"one of two fails": {found: []string{"codex", "cursor"}, fail: "mcp.json", names: "Codex",
+			ready: "Codex is ready after you close and reopen it.\n", code: 1},
+		"every agent fails": {found: []string{"cursor"}, fail: "mcp.json", code: 1},
+		"no agents":         {found: []string{"codex"}, none: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, srv := newWorld(t), newFakeServer(t, false)
+			w.saveSettings(savedDoc(srv.URL))
+			w.found = tc.found
+			dir := filepath.Dir(w.exe)
+			notice := "\nSetup cannot check the PATH that " + tc.names + " will get. If " + tc.names + " cannot start\natlassian-mcp in this project, add this line to your shell profile\n(for example ~/.bashrc), then open a new terminal:\n  export PATH=\"$HOME/.local/bin:$PATH\"\n"
+			if onWindows {
+				w.userPath, w.machineErr = dir, errors.New("injected")
+				notice = "\nSetup cannot check the PATH of new terminals. " + tc.names + " can start atlassian-mcp in\nthis project only if this folder is on your PATH:\n  " + dir + "\n"
+			} else {
+				w.env["PATH"] = dir
+			}
+			w.replace = func(from, to string) error {
+				if filepath.Base(to) == tc.fail {
+					return errors.New("injected")
+				}
+				return os.Rename(from, to)
+			}
+			steps := w.projectSteps()
+			if tc.none {
+				steps = []step{steps[0], ask(savePrompt, "1"), ask("Agents to set up", "none"), steps[1], steps[2], steps[3], steps[4]}
+			}
+			code, screen := w.run(steps...)
+			switch {
+			case tc.names == "":
+				lacks(t, screen, "Setup cannot check the PATH", "Warning: atlassian-mcp", "shell profile")
+			case tc.code != 0:
+				has(t, screen, notice+"\nSetup is not complete. Your settings are saved.\n  1. Check that you can change this file: ", tc.ready)
+				lacks(t, screen, "After step 1")
+			default:
+				has(t, screen, notice+"\nDone. Next:\n  1. Close and reopen "+tc.names+".\n")
+			}
+			if code != tc.code {
+				t.Fatalf("exit %d\n%s", code, screen)
+			}
+		})
+	}
+}
+
+// Every save error says what is left on the disk. A file that setup could not delete may hold the
+// new credentials, also when the earlier settings file is as before.
+func TestHeldFileAfterAFailedSave(t *testing.T) {
+	// holdAll keeps every file beside the settings from being deleted.
+	holdAll := func(t *testing.T, w *world) {
+		for _, name := range w.residue() {
+			holdFile(t, filepath.Join(filepath.Dir(w.settings()), name))
+		}
+	}
+	for name, tc := range map[string]struct {
+		fault func(t *testing.T, w *world, f *storage.FileStore)
+		want  func(w *world) string
+		kept  bool // the screen says that the earlier settings were not changed
+	}{
+		"settings changed": {
+			fault: func(t *testing.T, w *world, f *storage.FileStore) {
+				// The first file has the new settings, the second the copy of the earlier ones. A file
+				// can be held only after setup closed it.
+				first := ""
+				f.Sync = func(file *os.File) error {
+					if first == "" {
+						first = file.Name()
+						return file.Sync()
+					}
+					if err := os.WriteFile(w.settings(), []byte(strings.Replace(w.read(w.settings()), `"lee"`, `"kim"`, 1)), 0o600); err != nil {
+						t.Error(err)
+					}
+					holdFile(t, first)
+					return file.Sync()
+				}
+			},
+			want: func(w *world) string {
+				return "Your settings file changed while setup was running:\n  " + w.settings() + "\nSetup did not overwrite it. Run setup again.\n"
+			},
+		},
+		"replace fails": {
+			fault: func(t *testing.T, w *world, f *storage.FileStore) {
+				f.Replace = func(string, string) error { holdAll(t, w); return errors.New("injected") }
+			},
+			want: func(w *world) string {
+				return "Setup cannot save your settings in this folder:\n  " + filepath.Dir(w.settings()) + "\n"
+			},
+			kept: true,
+		},
+		"the copy of the earlier settings is not private": {
+			fault: func(t *testing.T, _ *world, f *storage.FileStore) {
+				inspect, first := f.Inspect, ""
+				f.Inspect = func(path string, dir bool) error {
+					switch {
+					case !strings.HasSuffix(path, ".tmp"):
+						return inspect(path, dir)
+					case first == "":
+						first = path
+						return inspect(path, dir)
+					}
+					holdFile(t, first)
+					return &storage.UnsafeError{Path: path, Reason: storage.OpenToOthers}
+				}
+			},
+			want: func(*world) string {
+				return "Setup cannot save your credentials safely. Other users may be able to read:\n"
+			},
+			kept: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, srv := newWorld(t), newFakeServer(t, false)
+			w.saveSettings(savedDoc(srv.URL))
+			before := w.read(w.settings())
+			w.wrapStore = func(f *storage.FileStore) storage.Store { tc.fault(t, w, f); return f }
+			code, screen := w.run(script([]step{ask(listPrompt, ""), ask("(none = no agents): ", "none"), ask(savePrompt, "")}, pathAnswer("n"))...)
+			has(t, screen, tc.want(w))
+			held := w.residue()
+			if len(held) == 0 {
+				t.Fatalf("no file was left\n%s", screen)
+			}
+			for _, file := range held {
+				has(t, screen, "Setup could not delete this file. Delete it, because it contains credentials:\n  "+
+					filepath.Join(filepath.Dir(w.settings()), file)+"\n")
+			}
+			lacks(t, screen, "No new credentials were saved.", "registered", "Saved ")
+			if tc.kept {
+				has(t, screen, "Your earlier settings were not changed.\n")
+				if w.read(w.settings()) != before {
+					t.Error("the earlier settings changed")
+				}
+			} else if !strings.Contains(w.read(w.settings()), `"kim"`) {
+				t.Error("the other change was overwritten")
+			}
+			if code != 1 {
+				t.Fatalf("exit %d\n%s", code, screen)
+			}
+		})
+	}
+}
+
+// Echoes in other spellings are refused too, also a part of a longer name. A short password has no
+// lower limit.
+func TestOtherSpellingsOfAnEchoAreRefused(t *testing.T) {
+	const padded = "password-sentinel-x" // its Basic value ends with "="
+	pair := []byte("lee:" + padded)
+	basic, unpadded := base64.StdEncoding.EncodeToString(pair), base64.RawStdEncoding.EncodeToString(pair)
+	if !strings.HasSuffix(basic, "=") || unpadded != strings.TrimRight(basic, "=") {
+		t.Fatalf("%q and %q do not differ only by padding", basic, unpadded)
+	}
+	for name, tc := range map[string]struct{ password, echo string }{
+		"inside a longer name in other case": {password, "x-" + strings.ToUpper(password) + "-y"},
+		"Basic value with padding":           {padded, basic},
+		"Basic value without its padding":    {padded, unpadded},
+		"short password":                     {"q7", "aQ7a"},
+		"token percent encoded":              {"", "jira%2Dtoken%2Dsentinel"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, srv := newWorld(t), newFakeServer(t, false)
+			echoName(srv, "Jira", tc.echo)
+			auth := `"apiVersion":"10.7","token":"` + jiraToken + `"`
+			if tc.password != "" {
+				srv.accept = append(srv.accept, tc.password)
+				auth = `"apiVersion":"legacy","username":"lee","password":"` + tc.password + `"`
+			}
+			w.saveSettings(`{"version":1,"tlsVerify":false,"jira":{"url":"` + srv.URL + `",` + auth + `}}`)
+			// Try again once, then continue without checking.
+			code, screen := w.run(script([]step{ask(listPrompt, ""), ask("Choose [1]: ", "1"), ask("Choose [1]: ", "2"),
+				ask("(none = no agents): ", "none"), ask(savePrompt, "")}, pathAnswer("n"))...)
+			if got := strings.Count(screen, "Jira gave an unexpected answer (200)."); got != 2 {
+				t.Errorf("%d unexpected answers, want 2", got)
+			}
+			has(t, screen, "Not checked: Jira. It may not work until you can reach it.\n")
+			lacks(t, screen, "Signed in as", tc.echo)
+			if saved := w.saved().Jira; code != 0 || tc.password != "" && (saved.Username != "lee" || saved.Password != tc.password) {
+				t.Fatalf("exit %d, user %q\n%s", code, saved.Username, screen)
+			}
+		})
+	}
+}
+
+// The name of an earlier sign-in is not used again after the server echoes the new token.
+func TestEchoAfterAValidSignInDropsTheEarlierName(t *testing.T) {
+	const next = "next-token-sentinel"
+	w, srv := newWorld(t), newFakeServer(t, false)
+	srv.override = func(rw http.ResponseWriter, r *http.Request) bool {
+		if r.Header.Get("Authorization") != "Bearer "+next {
+			return false
+		}
+		io.WriteString(rw, `{"name":"`+next+`"}`)
+		return true
+	}
+	w.saveSettings(`{"version":1,"tlsVerify":false,"jira":{"url":"` + srv.URL + `","apiVersion":"10.7","token":"` + jiraToken + `"}}`)
+	code, screen := w.run(script([]step{
+		ask(listPrompt, ""), ask("(none = no agents): ", "none"),
+		ask(savePrompt, "3"),
+		ask(listPrompt, "5"), ask("do not use Bitbucket): ", srv.URL), ask("project key: ", "APP"),
+		ask(listPrompt, ""), ask("Token: ", bbToken),
+		ask(savePrompt, "4"), ask(listPrompt, "3"), ask(listPrompt, ""),
+		ask("New Jira token", next),
+		ask("Choose [1]: ", "2"), ask(savePrompt, ""),
+	}, pathAnswer("n"))...)
+	has(t, screen[strings.LastIndex(screen, "Step 3 of 3"):], "Bitbucket user       not set\n")
+	lacks(t, screen, next)
+	if saved := w.saved(); code != 0 || saved.Jira.Token != next || saved.Bitbucket.UserSlug != "" {
+		t.Fatalf("exit %d, Bitbucket user %q\n%s", code, saved.Bitbucket.UserSlug, screen)
+	}
+}
+
+// The name of an earlier sign-in is not used again after the server echoes the same token in a
+// later check.
+func TestEchoInALaterCheckDropsTheEarlierName(t *testing.T) {
+	w, srv := newWorld(t), newFakeServer(t, false)
+	w.saveSettings(`{"version":1,"tlsVerify":false,"jira":{"url":"` + srv.URL + `","apiVersion":"10.7","token":"` + jiraToken + `"}}`)
+	echoFromNowOn := func() {
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+		echoName(srv, "Jira", jiraToken)
+	}
+	code, screen := w.run(script([]step{
+		ask(listPrompt, ""), ask("(none = no agents): ", "none"),
+		ask(savePrompt, "3"), // connection settings
+		ask(listPrompt, "5"), ask("do not use Bitbucket): ", srv.URL), ask("project key: ", "APP"),
+		ask(listPrompt, ""), ask("Token: ", bbToken),
+		ask(savePrompt, "4"), // connection settings
+		see("TLS verification       off", echoFromNowOn),
+		ask(listPrompt, "7"), // TLS verification on: every credential is checked again
+		see("TLS verification       on", func() {}),
+		ask(listPrompt, ""),
+		ask("Choose [1]: ", "2"), // continue without checking
+		ask(savePrompt, ""),
+	}, pathAnswer("n"))...)
+	first, last := screen[:strings.LastIndex(screen, "Step 2 of 3")], screen[strings.LastIndex(screen, "Step 2 of 3"):]
+	has(t, first, "Checking ... Signed in as lee.\n", "Bitbucket user       lee (from Jira, not checked)\n")
+	has(t, last, "Checking ... Jira gave an unexpected answer (200).", "Bitbucket user       not set\n")
+	lacks(t, last, "Signed in as")
+	if saved := w.saved(); code != 0 || !*saved.TLSVerify || saved.Jira.Token != jiraToken || saved.Bitbucket.UserSlug != "" {
+		t.Fatalf("exit %d, Bitbucket user %q\n%s", code, saved.Bitbucket.UserSlug, screen)
+	}
+}
+
+// A blocked redirect shows the parts of the other address that are safe and "?" for the others. The
+// typed host, http and https are always shown.
+func TestBlockedRedirectHidesOnlyWhatEchoesTheCredential(t *testing.T) {
+	// The Basic value of this password has a slash, which ends the host of an address early.
+	const slashed = "ab??????"
+	basic := base64.StdEncoding.EncodeToString([]byte("lee:" + slashed))
+	if !strings.Contains(basic, "/") {
+		t.Fatalf("%q has no slash", basic)
+	}
+	for name, tc := range map[string]struct {
+		password string // empty: the Jira token
+		location string
+		shown    string
+	}{
+		"token as the scheme":                 {location: jiraToken + "://other.example/", shown: "?://other.example"},
+		"host that is a part of the password": {password: password, location: "https://sentinel/", shown: "https://?"},
+		"Basic value cut at a slash":          {password: slashed, location: "http://" + basic + "/", shown: "http://?"},
+		"password as the port":                {password: "8443", location: "https://other.example:8443/", shown: "https://other.example:?"},
+		"password inside the port":            {password: "844", location: "https://other.example:8443/", shown: "https://other.example:?"},
+		"zero and digits of the port":         {password: "084", location: "https://other.example:8443/", shown: "https://other.example:8443"},
+		"password http":                       {password: "http", location: "http://other.example/", shown: "http://other.example"},
+		"password https":                      {password: "https", location: "https://other.example/", shown: "https://other.example"},
+		"typed host inside the password":      {password: "x-127.0.0.1-x", location: "https://127.0.0.1:9/", shown: "https://127.0.0.1:9"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, srv := newWorld(t), newFakeServer(t, false)
+			srv.override = func(rw http.ResponseWriter, r *http.Request) bool {
+				rw.Header().Set("Location", tc.location)
+				rw.WriteHeader(http.StatusFound)
+				return true
+			}
+			auth := `"apiVersion":"10.7","token":"` + jiraToken + `"`
+			if tc.password != "" {
+				auth = `"apiVersion":"legacy","username":"lee","password":"` + tc.password + `"`
+			}
+			w.saveSettings(`{"version":1,"tlsVerify":false,"jira":{"url":"` + srv.URL + `",` + auth + `}}`)
+			code, screen := w.run(ask(listPrompt, ""), keys("do not use Jira)", "\x03"))
+			has(t, screen, "    to    "+tc.shown+"\n")
+			if code != 130 || len(srv.seen()) != 1 {
+				t.Fatalf("exit %d, requests %d\n%s", code, len(srv.seen()), screen)
+			}
+		})
+	}
+}
+
+// Finding the program in this terminal does not prove that agents of a project can start it.
+func TestProjectProgramFoundInThisTerminal(t *testing.T) {
+	prepare := func(t *testing.T) (*world, string) {
+		w, srv := newWorld(t), newFakeServer(t, false)
+		w.saveSettings(savedDoc(srv.URL))
+		w.found = []string{"codex"}
+		w.program(w.exe)
+		dir := filepath.Dir(w.exe)
+		w.env["PATH"] = dir
+		return w, dir
+	}
+
+	t.Run("new terminals are not proven", func(t *testing.T) {
+		w, dir := prepare(t)
+		code, screen := w.run(script(w.projectSteps(), pathAnswer("n"))...)
+		if code != 0 {
+			t.Fatalf("exit %d\n%s", code, screen)
+		}
+		if onWindows {
+			has(t, screen, "PATH was not changed.\n",
+				"\nWarning: atlassian-mcp is not on your PATH. Codex cannot start it in this\nproject until you add this folder to your user PATH:\n  "+dir+"\n",
+				"  1. Add the folder above, then open a new terminal.\n",
+				"To change settings later, run: "+w.fullCommand()+"\n")
+			return
+		}
+		has(t, screen,
+			"Setup cannot check the PATH that Codex will get. If Codex cannot start\natlassian-mcp in this project, add this line to your shell profile\n(for example ~/.bashrc), then open a new terminal:\n  export PATH=\"$HOME/.local/bin:$PATH\"\n",
+			"To change settings later, run: atlassian-mcp setup\n")
+		lacks(t, screen, "is not on your PATH", "Add the line above")
+	})
+
+	// Windows: the stored PATH has the folder. Linux: the settings are for all projects.
+	t.Run("nothing to add", func(t *testing.T) {
+		w, dir := prepare(t)
+		steps := []step{ask(listPrompt, ""), ask(savePrompt, "")}
+		if onWindows {
+			w.userPath = dir
+			steps = w.projectSteps()
+		}
+		code, screen := w.run(steps...)
+		has(t, screen, "To change settings later, run: atlassian-mcp setup\n")
+		lacks(t, screen, "Warning: atlassian-mcp", "Setup cannot check the PATH", "shell profile")
+		if code != 0 {
+			t.Fatalf("exit %d\n%s", code, screen)
+		}
+	})
 }

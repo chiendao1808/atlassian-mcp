@@ -116,6 +116,7 @@ func childMain(mode string) int {
 		home: plan.Home, workDir: plan.Home, executable: filepath.Join(plan.Home, ".local", "bin", "atlassian-mcp.exe"),
 		getenv:         func(string) string { return "" },
 		userEnv:        func(string) string { return "" },
+		machinePath:    func() (string, error) { return "", nil },
 		userPath:       func() (string, error) { return "", nil },
 		appendUserPath: func(string) error { return nil },
 		openConsole:    platforms.OpenConsole,
@@ -355,8 +356,9 @@ func TestWindowsUnsafeStorage(t *testing.T) {
 		if held == nil {
 			t.Fatalf("no file was held\n%s", screen)
 		}
-		has(t, screen, "No new credentials were saved.\n", "Your earlier settings were not changed.\n",
+		has(t, screen, "Your earlier settings were not changed.\n",
 			"Setup could not delete this file. Delete it, because it contains credentials:\n  "+held.Name()+"\n")
+		lacks(t, screen, "No new credentials were saved.")
 		if code != 1 || w.read(w.settings()) != before {
 			t.Fatalf("exit %d, settings changed=%t", code, w.read(w.settings()) != before)
 		}
@@ -411,6 +413,144 @@ func TestSemicolonInTheProgramFolder(t *testing.T) {
 			}
 		})
 	}
+}
+
+// New terminals get the stored PATH values, the machine part first. This terminal decides only what
+// works now.
+func TestStoredPathDecidesLaterTerminals(t *testing.T) {
+	const (
+		byName      = "atlassian-mcp setup"
+		newTerminal = "new terminal" // a stored PATH starts this program, this terminal does not
+		now         = "now"          // both start this program
+		missing     = "missing"
+		shadowed    = "shadowed"
+		unknown     = "unknown"
+	)
+	for name, tc := range map[string]struct {
+		machine, user, process string // "dir" holds this program, "other" another one
+		machineErr, userErr    error
+		answer                 string // to the PATH question; empty: it is not asked
+		want                   string
+	}{
+		"only the user PATH has it":               {user: "dir", want: newTerminal},
+		"only the machine PATH has it":            {machine: "dir", answer: "n", want: newTerminal},
+		"the machine PATH puts another first":     {machine: "other", user: "dir", process: "dir", want: shadowed},
+		"the stored values are empty":             {process: "dir", answer: "n", want: missing},
+		"the folder is added":                     {answer: "y", want: newTerminal},
+		"the folder is added and works here":      {process: "dir", answer: "y", want: now},
+		"the machine PATH cannot be read":         {user: "dir", process: "dir", machineErr: errors.New("injected"), want: unknown},
+		"the user PATH cannot be read":            {machine: "dir", process: "dir", userErr: errors.New("injected"), want: unknown},
+		"the machine PATH fails, nothing is here": {user: "dir", machineErr: errors.New("injected"), want: unknown},
+	} {
+		prepare := func(t *testing.T) (*world, string, *fakeServer) {
+			w, srv := newWorld(t), newFakeServer(t, false)
+			w.saveSettings(savedDoc(srv.URL))
+			other := filepath.Join(w.home, "other")
+			w.program(filepath.Join(other, "atlassian-mcp.exe"))
+			dirs := map[string]string{"": "", "dir": filepath.Dir(w.exe), "other": other}
+			w.machinePath, w.userPath, w.env["PATH"] = dirs[tc.machine], dirs[tc.user], dirs[tc.process]
+			w.machineErr, w.userErr = tc.machineErr, tc.userErr
+			return w, filepath.Dir(w.exe), srv
+		}
+		answer := func() []step {
+			if tc.answer == "" {
+				return nil
+			}
+			return []step{ask("[Y/n]: ", tc.answer)}
+		}
+
+		t.Run(name+"/done", func(t *testing.T) {
+			w, dir, _ := prepare(t)
+			w.found = []string{"codex"}
+			code, screen := w.run(script(w.projectSteps(), answer())...)
+			if code != 0 {
+				t.Fatalf("exit %d\n%s", code, screen)
+			}
+			next := "\nDone. Next:\n  1. Close and reopen Codex.\n"
+			later := "To change settings later, run: " + w.fullCommand() + "\n"
+			switch tc.want {
+			case newTerminal:
+				later = "To change settings later, open a new terminal and run: " + byName + "\n"
+			case now:
+				later = "To change settings later, run: " + byName + "\n"
+			case missing:
+				next = "\nDone. Next:\n  1. Add the folder above, then open a new terminal.\n  2. Close and reopen Codex.\n"
+				has(t, screen, "\nWarning: atlassian-mcp is not on your PATH. Codex cannot start it in this\nproject until you add this folder to your user PATH:\n  "+dir+"\n"+next)
+			case shadowed:
+				next = "\nDone. Next:\n  1. Put the folder above first on your PATH, then open a new terminal.\n  2. Close and reopen Codex.\n"
+				has(t, screen, "\nWarning: Another atlassian-mcp comes first on your PATH. Codex cannot start this one in this\nproject until this folder comes first on your PATH:\n  "+dir+"\n"+next)
+			case unknown:
+				has(t, screen, "\nSetup cannot check the PATH of new terminals. Codex can start atlassian-mcp in\nthis project only if this folder is on your PATH:\n  "+dir+"\n"+next)
+			}
+			has(t, screen, next, later)
+			if tc.want != missing && tc.want != shadowed {
+				lacks(t, screen, "Warning: atlassian-mcp", "Warning: Another atlassian-mcp")
+			}
+			if tc.want != unknown {
+				lacks(t, screen, "Setup cannot check the PATH")
+			}
+			if tc.userErr != nil {
+				has(t, screen, "Setup cannot read your user PATH and does not change it.\n")
+				lacks(t, screen, "[Y/n]")
+			}
+		})
+
+		t.Run(name+"/incomplete", func(t *testing.T) {
+			w, _, _ := prepare(t)
+			w.found = []string{"codex", "cursor"}
+			w.replace = func(from, to string) error {
+				if filepath.Base(to) == "mcp.json" {
+					return errors.New("injected")
+				}
+				return os.Rename(from, to)
+			}
+			code, screen := w.run(script(w.projectSteps(), answer())...)
+			if code != 1 {
+				t.Fatalf("exit %d\n%s", code, screen)
+			}
+			check := "Check that you can change this file: " + filepath.Join(w.work, ".cursor", "mcp.json") + "\n"
+			again := "Run: " + w.fullCommand()
+			if tc.want == newTerminal || tc.want == now {
+				again = "Open a new terminal and run: " + byName
+			}
+			again += "\n     Press Enter to keep your saved values.\n"
+			switch tc.want {
+			case missing:
+				has(t, screen, "  1. Add the folder above, then open a new terminal.\n  2. "+check+"  3. "+again+"After step 1, close and reopen Codex.\n")
+			case shadowed:
+				has(t, screen, "  1. Put the folder above first on your PATH, then open a new terminal.\n  2. "+check+"  3. "+again+"After step 1, close and reopen Codex.\n")
+			default:
+				has(t, screen, "Setup is not complete. Your settings are saved.\n  1. "+check+"  2. "+again+"Codex is ready after you close and reopen it.\n")
+			}
+		})
+
+		// A stop before the end names the command for this terminal, whatever is stored.
+		t.Run(name+"/stopped", func(t *testing.T) {
+			w, _, _ := prepare(t)
+			code, screen := w.run(keys(listPrompt, "\x03"))
+			command := w.fullCommand()
+			if tc.process == "dir" {
+				command = byName
+			}
+			has(t, screen, "To start again, run: "+command+"\n")
+			if code != 130 {
+				t.Fatalf("exit %d\n%s", code, screen)
+			}
+		})
+	}
+
+	t.Run("settings for all projects", func(t *testing.T) {
+		w, srv := newWorld(t), newFakeServer(t, false)
+		w.saveSettings(savedDoc(srv.URL))
+		w.found = []string{"codex"}
+		w.userPath, w.machineErr = filepath.Dir(w.exe), errors.New("injected")
+		code, screen := w.run(ask(listPrompt, ""), ask(savePrompt, ""))
+		has(t, screen, "\nDone. Next:\n  1. Close and reopen Codex.\n", "To change settings later, run: "+w.fullCommand()+"\n")
+		lacks(t, screen, "Setup cannot check the PATH", "Warning: atlassian-mcp", "Warning: Another atlassian-mcp")
+		if code != 0 {
+			t.Fatalf("exit %d\n%s", code, screen)
+		}
+	})
 }
 
 // denyRead opens the file without sharing, as another program may do, until release or the end of

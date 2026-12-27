@@ -375,8 +375,11 @@ jobs:
     needs: draft-release
     permissions:
       contents: write
+    outputs:
+      release_id: ${{ steps.draft.outputs.release_id }}
     steps:
       - name: Download draft assets
+        id: draft
         shell: bash
         run: |
           set -euo pipefail
@@ -384,7 +387,7 @@ jobs:
           expected_names=(
             "atlassian-mcp_${version}_linux_amd64"
             "atlassian-mcp_${version}_windows_amd64.exe"
-            # Temporary Debian bypass: restore these before an actual release.
+            # The release has no Debian package.
             # "atlassian-mcp_${version}_linux_amd64.deb"
             "atlassian-mcp_${version}_checksums.txt"
             "atlassian-mcp_${version}_linux_amd64.sbom.json"
@@ -410,6 +413,7 @@ jobs:
           # The redirect change breaks some base URLs, so users must find it in the release notes.
           gh api "repos/${GITHUB_REPOSITORY}/releases/${release_id}" --jq .body |
             grep -F 'All clients block redirects that change scheme, host or port. Set each base URL to its final address, including HTTPS.'
+          echo "release_id=$release_id" >> "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -422,7 +426,7 @@ jobs:
           expected=(
             "dist/atlassian-mcp_${version}_linux_amd64"
             "dist/atlassian-mcp_${version}_windows_amd64.exe"
-            # Temporary Debian bypass: restore these before an actual release.
+            # The release has no Debian package.
             # "dist/atlassian-mcp_${version}_linux_amd64.deb"
             "dist/atlassian-mcp_${version}_checksums.txt"
             "dist/atlassian-mcp_${version}_linux_amd64.sbom.json"
@@ -444,7 +448,7 @@ jobs:
           chmod +x "dist/atlassian-mcp_${version}_linux_amd64"
           test "$(dist/atlassian-mcp_${version}_linux_amd64 --version)" = "atlassian-mcp ${version}"
           "dist/atlassian-mcp_${version}_linux_amd64" --help | grep -Fx 'Capabilities: setup'
-          # Temporary Debian bypass: restore package metadata/content/install checks before an actual release.
+          # The release has no Debian package, so its metadata, content and install checks are off.
           # test "$(dpkg-deb --field "dist/atlassian-mcp_${version}_linux_amd64.deb" Maintainer)" = "chiendao1808 <chiendao1808@gmail.com>"
           # test "$(dpkg-deb --field "dist/atlassian-mcp_${version}_linux_amd64.deb" License)" = "MIT"
           # dpkg-deb --contents "dist/atlassian-mcp_${version}_linux_amd64.deb" | grep -E '/usr/bin/atlassian-mcp$'
@@ -471,8 +475,11 @@ jobs:
     needs: draft-release
     permissions:
       contents: write
+    outputs:
+      release_id: ${{ steps.draft.outputs.release_id }}
     steps:
       - name: Download draft assets
+        id: draft
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -481,14 +488,14 @@ jobs:
           $expectedFiles = @(
             "atlassian-mcp_${version}_linux_amd64",
             "atlassian-mcp_${version}_windows_amd64.exe",
-            # Temporary Debian bypass: restore these before an actual release.
+            # The release has no Debian package.
             # "atlassian-mcp_${version}_linux_amd64.deb",
             "install.ps1",
             "install.sh",
             "atlassian-mcp_${version}_checksums.txt",
             "atlassian-mcp_${version}_linux_amd64.sbom.json",
             "atlassian-mcp_${version}_windows_amd64.sbom.json"
-            # Temporary Debian bypass: restore this line and the Windows SBOM comma before an actual release.
+            # The release has no Debian SBOM. With this line, the Windows SBOM line needs a comma.
             # "atlassian-mcp_${version}_linux_amd64.deb.sbom.json"
           )
           New-Item -ItemType Directory -Path dist -Force | Out-Null
@@ -504,9 +511,10 @@ jobs:
           }
           # Draft releases are invisible to the release-by-tag endpoint, so resolve the draft by ID.
           $releases = @(Get-PagedGitHubApi "repos/$env:GITHUB_REPOSITORY/releases")
-          $matches = @($releases | Where-Object { $_.draft -eq $true -and $_.tag_name -eq $env:GITHUB_REF_NAME })
+          $matches = @($releases | Where-Object { $_.draft -eq $true -and $_.tag_name -ceq $env:GITHUB_REF_NAME })
           if ($matches.Count -ne 1) { throw "expected one draft release for $env:GITHUB_REF_NAME, found $($matches.Count)" }
-          $assets = @(Get-PagedGitHubApi "repos/$env:GITHUB_REPOSITORY/releases/$($matches[0].id)/assets")
+          $releaseId = $matches[0].id
+          $assets = @(Get-PagedGitHubApi "repos/$env:GITHUB_REPOSITORY/releases/$releaseId/assets")
           $diff = @(Compare-Object -ReferenceObject @($expectedFiles | Sort-Object) -DifferenceObject @($assets | ForEach-Object { $_.name } | Sort-Object))
           if ($diff.Count -ne 0) { throw 'draft asset inventory did not match expected files' }
           $headers = @{
@@ -519,6 +527,7 @@ jobs:
             if ($asset.Count -ne 1) { throw "expected one asset named $name, found $($asset.Count)" }
             Invoke-WebRequest -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/assets/$($asset[0].id)" -Headers $headers -OutFile (Join-Path 'dist' $name)
           }
+          "release_id=$releaseId" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -530,14 +539,14 @@ jobs:
           $expectedFiles = @(
             "atlassian-mcp_${version}_linux_amd64",
             "atlassian-mcp_${version}_windows_amd64.exe",
-            # Temporary Debian bypass: restore these before an actual release.
+            # The release has no Debian package.
             # "atlassian-mcp_${version}_linux_amd64.deb",
             "install.ps1",
             "install.sh",
             "atlassian-mcp_${version}_checksums.txt",
             "atlassian-mcp_${version}_linux_amd64.sbom.json",
             "atlassian-mcp_${version}_windows_amd64.sbom.json"
-            # Temporary Debian bypass: restore this line and the Windows SBOM comma before an actual release.
+            # The release has no Debian SBOM. With this line, the Windows SBOM line needs a comma.
             # "atlassian-mcp_${version}_linux_amd64.deb.sbom.json"
           )
           $files = @(Get-ChildItem -Path dist -File)
@@ -574,16 +583,16 @@ jobs:
           set -euo pipefail
           mkdir -p publish-dist
           mapfile -t expected < validated-draft/validated-assets.txt
-          # Keep publication tied to the same exact draft release ID that supplied the validated assets.
-          mapfile -t release_ids < <(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq ".[] | select(.draft == true and .tag_name == \"${GITHUB_REF_NAME}\") | .id")
-          test "${#release_ids[@]}" -eq 1
-          release_id="${release_ids[0]}"
-          mapfile -t asset_rows < <(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases/${release_id}/assets?per_page=100" --jq '.[] | "\(.name)\t\(.id)"')
+          # A lookup by tag could find a draft that replaced the validated one, so use only the ID that
+          # both validators downloaded from.
+          [[ "$RELEASE_ID" =~ ^[1-9][0-9]*$ ]]
+          test "$RELEASE_ID" = "$WINDOWS_RELEASE_ID"
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?per_page=100" --jq '.[] | "\(.name)\t\(.id)"' > verified-assets.tsv
           printf '%s\n' "${expected[@]}" | sort > expected-assets.txt
-          printf '%s\n' "${asset_rows[@]}" | cut -f1 | sort > actual-assets.txt
+          cut -f1 verified-assets.tsv | sort > actual-assets.txt
           diff -u expected-assets.txt actual-assets.txt
           for name in "${expected[@]}"; do
-            asset_id="$(printf '%s\n' "${asset_rows[@]}" | awk -F '\t' -v name="$name" '$1 == name { print $2 }')"
+            asset_id="$(awk -F '\t' -v name="$name" '$1 == name { print $2 }' verified-assets.tsv)"
             test -n "$asset_id"
             gh api -H "Accept: application/octet-stream" "repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}" > "publish-dist/$name"
           done
@@ -596,17 +605,32 @@ jobs:
             cd publish-dist
             sha256sum -c ../validated-draft/validated-assets.sha256
           )
-          echo "$release_id" > validated-draft/release-id.txt
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.validate-draft-ubuntu.outputs.release_id }}
+          WINDOWS_RELEASE_ID: ${{ needs.validate-draft-windows.outputs.release_id }}
 
       # The protected environment approval records same-tag Claude, Codex, Jira, and Bitbucket evidence.
       - name: Publish existing draft
         shell: bash
         run: |
           set -euo pipefail
-          release_id="$(cat validated-draft/release-id.txt)"
-          test -n "$release_id"
-          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${release_id}" -F draft=false >/dev/null
+          # Asset IDs change when a file is replaced, so equal pairs mean the files that were just hashed.
+          pairs='def pairs: [.assets[] | "\(.name)\t\(.id)"] | sort;'
+          gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" > draft.json
+          jq -e --arg id "$RELEASE_ID" --arg tag "$GITHUB_REF_NAME" --rawfile verified verified-assets.tsv \
+            --arg note 'All clients block redirects that change scheme, host or port. Set each base URL to its final address, including HTTPS.' "$pairs"'
+            (.id | tostring) == $id and .draft == true and .tag_name == $tag and (.body | contains($note))
+            and pairs == ($verified | rtrimstr("\n") | split("\n") | sort)' draft.json
+          # The checked note goes with the request, so no later edit of it is published unchecked.
+          jq '{draft: false, body}' draft.json > publish.json
+          if ! { gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" --input publish.json > published.json &&
+            jq -e --slurpfile draft draft.json "$pairs"'
+              $draft[0] as $checked | .id == $checked.id and .draft == false and .tag_name == $checked.tag_name
+              and .body == $checked.body and pairs == ($checked | pairs)' published.json; }; then
+            echo "::error::Release ${RELEASE_ID} may already be public. Inspect it before you do anything else."
+            exit 1
+          fi
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.validate-draft-ubuntu.outputs.release_id }}

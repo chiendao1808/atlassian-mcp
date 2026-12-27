@@ -32,14 +32,22 @@ func (s *session) printRegistered(width int, c *registration.Change) {
 
 func (s *session) printClosing(registered []registration.Agent, failed []failure, pathFailed bool) {
 	dir := filepath.Dir(s.executable)
-	command, newTerminal := s.rerunCommand()
+	later := s.findLater()
+	command, newTerminal := s.rerunCommand(later)
 	// Agents in a project start the program by name, from the PATH of a new terminal.
-	missing := command != byName
-	warnProject := missing && s.project != "" && len(registered) > 0
+	byAgents := s.project != "" && len(registered) > 0
+	warnProject := byAgents && (later == findsNothing || later == findsOther)
 	pathStep := ""
-	if warnProject {
-		pathStep = s.warnProjectPath(registered, dir)
-	} else if missing && !onWindows {
+	switch {
+	case warnProject:
+		pathStep = s.warnProjectPath(registered, dir, later)
+	case byAgents && later == findsUnknown:
+		s.Printf("\nSetup cannot check the PATH of new terminals. %s can start atlassian-mcp in\nthis project only if this folder is on your PATH:\n  %s\n", joinAgents(registered, ", ", " and "), dir)
+	case byAgents && !onWindows:
+		// An agent that a desktop starts may not get the PATH of this terminal.
+		names := joinAgents(registered, ", ", " and ")
+		s.Printf("\nSetup cannot check the PATH that %s will get. If %s cannot start\natlassian-mcp in this project, add this line to your shell profile\n(for example ~/.bashrc), then open a new terminal:\n%s\n", names, names, s.exportLine(dir))
+	case later != findsThis && !onWindows:
 		s.Printf("\nTo run atlassian-mcp by name, add this line to your shell profile\n(for example ~/.bashrc), then open a new terminal:\n%s\n", s.exportLine(dir))
 	}
 
@@ -104,9 +112,9 @@ func (s *session) exportLine(dir string) string {
 
 // warnProjectPath explains why agents in the project cannot start this program by its name. It
 // returns the step that solves this.
-func (s *session) warnProjectPath(registered []registration.Agent, dir string) (step string) {
+func (s *session) warnProjectPath(registered []registration.Agent, dir string, later lookup) (step string) {
 	reason, program := "atlassian-mcp is not on your PATH", "it"
-	other, _ := s.findByName(s.nextPath())
+	other := later == findsOther
 	if other {
 		reason, program = "Another atlassian-mcp comes first on your PATH", "this one"
 	}
@@ -176,25 +184,23 @@ func (s *session) printOldVariables() {
 }
 
 // rerunCommand returns the command for later and whether it needs a new terminal.
-func (s *session) rerunCommand() (command string, newTerminal bool) {
-	here := s.commandHere()
-	if here != byName {
-		if _, mine := s.findByName(s.nextPath()); mine {
-			return byName, true
-		}
+func (s *session) rerunCommand(later lookup) (command string, newTerminal bool) {
+	if later != findsThis {
+		return s.fullCommand(), false
 	}
-	return here, false
-}
-
-func (s *session) hasUsualName() bool {
-	return strings.TrimSuffix(filepath.Base(s.executable), ".exe") == "atlassian-mcp"
+	return byName, s.findByName(s.getenv("PATH")) != findsThis
 }
 
 // commandHere returns a command that works as shown in the current terminal.
 func (s *session) commandHere() string {
-	if _, mine := s.findByName(s.getenv("PATH")); mine {
+	if s.findByName(s.getenv("PATH")) == findsThis {
 		return byName
 	}
+	return s.fullCommand()
+}
+
+// fullCommand starts this program by its path, whatever the PATH holds.
+func (s *session) fullCommand() string {
 	if onWindows {
 		if strings.ContainsAny(s.executable, "$`") {
 			return "& '" + strings.ReplaceAll(s.executable, "'", "''") + "' setup"
@@ -241,24 +247,28 @@ func (s *session) reportPartial(done, left []string) error {
 // reportStore explains why nothing was saved.
 func (s *session) reportStore(err error) error {
 	if errors.Is(err, storage.ErrSettingsChanged) {
-		s.Printf("Your settings file changed while setup was running:\n  %s\nSetup did not overwrite it. No new credentials were saved. Run setup again.\n", s.store.Path())
+		claim := ""
+		if s.nothingSaved(err) {
+			claim = "No new credentials were saved. "
+		}
+		s.Printf("Your settings file changed while setup was running:\n  %s\nSetup did not overwrite it. %sRun setup again.\n", s.store.Path(), claim)
 		s.printLeftovers(err)
 		return errReported
 	}
 	var private *storage.UnsafeError
 	if !errors.As(err, &private) {
 		s.Printf("Setup cannot save your settings in this folder:\n  %s\n", filepath.Dir(s.store.Path()))
-		if s.untouched(err) {
+		if s.nothingSaved(err) {
 			s.Printf("No new credentials were saved.\n")
-			if s.hadFile {
-				s.Printf("Your earlier settings were not changed.\n")
-			}
+		}
+		if s.hadFile && s.untouched(err) {
+			s.Printf("Your earlier settings were not changed.\n")
 		}
 		s.printLeftovers(err)
 		return errReported
 	}
 	s.Printf("Setup cannot save your credentials safely. Other users may be able to read:\n  %s\n", private.Path)
-	if s.untouched(err) {
+	if s.nothingSaved(err) {
 		s.Printf("No new credentials were saved.\n")
 	}
 	what := "folder"
@@ -301,6 +311,13 @@ func (s *session) untouched(err error) bool {
 		}
 	}
 	return true
+}
+
+// nothingSaved reports whether a failed save left no new credentials on the disk. Any file left
+// behind may hold them, also one beside an untouched settings file.
+func (s *session) nothingSaved(err error) bool {
+	var leftover *storage.LeftoverError
+	return s.untouched(err) && !errors.As(err, &leftover)
 }
 
 func (s *session) printLeftovers(err error) {

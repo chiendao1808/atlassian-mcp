@@ -2,15 +2,30 @@ package setup
 
 import (
 	"cmp"
+	"context"
+	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/chiendao1808/atlassian-mcp/internal/auth"
+	"github.com/chiendao1808/atlassian-mcp/internal/bitbucket"
+	bitbucketclient "github.com/chiendao1808/atlassian-mcp/internal/bitbucket/client"
+	"github.com/chiendao1808/atlassian-mcp/internal/config"
+	"github.com/chiendao1808/atlassian-mcp/internal/confluence"
+	confluenceclient "github.com/chiendao1808/atlassian-mcp/internal/confluence/client"
+	"github.com/chiendao1808/atlassian-mcp/internal/jira"
+	jiraclient "github.com/chiendao1808/atlassian-mcp/internal/jira/client"
+	"github.com/chiendao1808/atlassian-mcp/internal/setup/console"
 )
 
 // S07: a rejected secret is asked again first; Enter opens the options.
@@ -436,5 +451,264 @@ func TestJiraUserIsSuggestedOnlyWhileItsSignInHolds(t *testing.T) {
 				t.Fatalf("exit %d\n%s", code, screen)
 			}
 		})
+	}
+}
+
+// recordTargets collects the request lines as they arrive, with their escapes.
+func recordTargets(srv *fakeServer) func() []string {
+	var targets []string
+	srv.override = func(_ http.ResponseWriter, r *http.Request) bool {
+		srv.mu.Lock()
+		targets = append(targets, r.RequestURI)
+		srv.mu.Unlock()
+		return false
+	}
+	return func() []string {
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+		out := targets
+		targets = nil
+		return out
+	}
+}
+
+// Sign-in and the clients that the agents start send the same context path to the server.
+func TestContextPathIsTheSameForSetupAndClients(t *testing.T) {
+	for name, tc := range map[string]struct{ suffix, prefix string }{
+		"encoded slash":                  {"/a%2Fb", "/a%2Fb"},
+		"encoded slash and ending slash": {"/a%2Fb/", "/a%2Fb"},
+		"space":                          {"/my wiki", "/my%20wiki"},
+		"encoded percent sign":           {"/a%25b", "/a%25b"},
+		"encoded escape":                 {"/a%252Fb", "/a%252Fb"},
+		"plain":                          {"", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, srv := newWorld(t), newFakeServer(t, false)
+			targets := recordTargets(srv)
+			base := srv.URL + tc.suffix
+			w.saveSettings(`{"version":1,"tlsVerify":false,
+"jira":{"url":"` + base + `","apiVersion":"10.7","token":"` + jiraToken + `"},
+"confluence":{"url":"` + base + `","username":"lee","password":"` + password + `"},
+"bitbucket":{"url":"` + base + `","projectKey":"APP","token":"` + bbToken + `","userSlug":"lee"}}`)
+			code, screen := w.run(script([]step{ask(listPrompt, ""), ask("(none = no agents): ", "none"), ask(savePrompt, "")}, pathAnswer("n"))...)
+			want := []string{
+				tc.prefix + "/rest/api/2/myself",
+				tc.prefix + "/rest/api/user/current",
+				tc.prefix + "/rest/api/1.0/dashboard/pull-requests?limit=1",
+			}
+			if got := targets(); code != 0 || !slices.Equal(got, want) {
+				t.Fatalf("setup: exit %d, requests %q, want %q\n%s", code, got, want, screen)
+			}
+
+			file := w.saved()
+			shared, _, err := config.LoadShared(file.Lookup)
+			if err != nil {
+				t.Fatal(err)
+			}
+			jiraConfig, _, jiraErr := jira.LoadConfig(file.Lookup, shared)
+			confluenceConfig, _, confluenceErr := confluence.LoadConfig(file.Lookup, shared)
+			bitbucketConfig, _, bitbucketErr := bitbucket.LoadConfig(file.Lookup, shared)
+			if err := errors.Join(jiraErr, confluenceErr, bitbucketErr); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cred := context.Background(), auth.NewCredential("lee", password)
+			err = errors.Join(
+				jiraclient.New(jiraConfig.BaseURL.String(), srv.Client(), 0).GetJSON(ctx, cred, "myself", nil, nil),
+				confluenceclient.New(confluenceConfig.BaseURL.String(), srv.Client(), 0).GetJSON(ctx, cred, "user/current", nil, nil),
+				bitbucketclient.New(bitbucketConfig.BaseURL.String(), "APP", bbToken, srv.Client(), 0, bitbucketclient.Options{}).
+					DoJSON(ctx, http.MethodGet, bitbucketclient.Endpoint{Path: "/dashboard/pull-requests"}, map[string][]string{"limit": {"1"}}, nil, nil),
+			)
+			if got := targets(); !slices.Equal(got, want) {
+				t.Fatalf("clients: requests %q, want %q (%v)", got, want, err)
+			}
+		})
+	}
+}
+
+// Names and queries that callers give to the clients keep their encoding.
+func TestClientsKeepRawNamesAndQueries(t *testing.T) {
+	srv := newFakeServer(t, false)
+	targets := recordTargets(srv)
+	ctx, cred := context.Background(), auth.NewCredential("lee", password)
+	jiraClient := jiraclient.New(srv.URL, srv.Client(), 0)
+	confluenceClient := confluenceclient.New(srv.URL, srv.Client(), 0)
+	query := map[string][]string{"q": {"a b", "%2F"}}
+	var want []string
+	for _, tc := range []struct{ raw, sent string }{
+		{"50%", "50%25"}, {"a b", "a%20b"}, {"a%2Fb", "a%252Fb"}, {"..", ".."}, {"x?y=z", "x%3Fy=z"},
+	} {
+		// The server knows none of these names; only the request counts.
+		_ = jiraClient.GetJSON(ctx, cred, "issue/"+tc.raw, query, nil)
+		_ = confluenceClient.GetJSON(ctx, cred, "content/"+tc.raw, query, nil)
+		want = append(want, "/rest/api/2/issue/"+tc.sent+"?q=a+b&q=%252F", "/rest/api/content/"+tc.sent+"?q=a+b&q=%252F")
+	}
+	_ = bitbucketclient.New(srv.URL, "APP", bbToken, srv.Client(), 0, bitbucketclient.Options{}).
+		DoJSON(ctx, http.MethodGet, bitbucketclient.Endpoint{Path: "/projects/APP/repos/a%2Fb"}, query, nil, nil)
+	want = append(want, "/rest/api/1.0/projects/APP/repos/a%2Fb?q=a+b&q=%252F")
+	if got := targets(); !slices.Equal(got, want) {
+		t.Fatalf("requests %q, want %q", got, want)
+	}
+}
+
+// answering is the scripted console that also answers prompts which only some runs show.
+type answering struct {
+	*scriptConsole
+	answers map[string]string // by the end of the screen
+}
+
+func (a answering) Write(p []byte) (int, error) {
+	n, err := a.scriptConsole.Write(p)
+	a.mu.Lock()
+	screen := a.screen.String()
+	a.mu.Unlock()
+	for prompt, answer := range a.answers {
+		if len(p) > 0 && strings.HasSuffix(screen, prompt) {
+			a.in <- []byte(answer + "\r")
+		}
+	}
+	return n, err
+}
+
+// The menu of a check that did not succeed.
+const uncheckedMenu = "  1. Try again\n  2. Continue without checking\n  3. Change settings\n  Choose [1]: "
+
+// runAnswering plays the script like run, and leaves a failed check unchecked whenever the menu
+// appears. The caller decides which text must not be on the screen.
+func runAnswering(w *world, steps ...step) (int, string) {
+	w.t.Helper()
+	con := &scriptConsole{steps: steps, in: make(chan []byte, len(steps)+8), done: make(chan struct{})}
+	w.con = con
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	w.cancel = cancel
+	sys := w.system(con)
+	sys.openConsole = func() (console.Device, error) {
+		return answering{con, map[string]string{uncheckedMenu: "2", "  Password: ": password}}, nil
+	}
+	code := sys.run(ctx, io.Discard)
+	con.mu.Lock()
+	defer con.mu.Unlock()
+	screen := con.screen.String()
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) || len(con.steps) > 0 {
+		w.t.Fatalf("script stopped (exit %d)\n%s", code, screen)
+	}
+	return code, screen
+}
+
+// echoName makes the server answer the sign-in of one product with name as the user name.
+func echoName(srv *fakeServer, product, name string) {
+	srv.override = func(rw http.ResponseWriter, r *http.Request) bool {
+		switch {
+		case product == "Jira" && strings.HasSuffix(r.URL.Path, "/rest/api/2/myself"):
+			io.WriteString(rw, `{"name":`+quoted(name)+`}`)
+		case product == "Confluence" && strings.HasSuffix(r.URL.Path, "/rest/api/user/current"):
+			io.WriteString(rw, `{"type":"known","username":`+quoted(name)+`}`)
+		default:
+			return false
+		}
+		return true
+	}
+}
+
+// A server that returns the credential as the user name has not signed anyone in.
+func TestEchoedCredentialIsNotAUserName(t *testing.T) {
+	basic := base64.RawStdEncoding.EncodeToString([]byte("lee:" + password))
+	for name, tc := range map[string]struct{ product, echo, doc string }{
+		"token":                  {"Jira", jiraToken, `"jira":{"url":"%s","apiVersion":"10.7","token":"` + jiraToken + `"}`},
+		"password in other case": {"Jira", strings.ToUpper(password), `"jira":{"url":"%s","apiVersion":"legacy","username":"lee","password":"` + password + `"}`},
+		"password percent encoded": {"Jira", "password%2Dsentinel",
+			`"jira":{"url":"%s","apiVersion":"legacy","username":"lee","password":"` + password + `"}`},
+		"Basic value without padding": {"Jira", basic, `"jira":{"url":"%s","apiVersion":"legacy","username":"lee","password":"` + password + `"}`},
+		"Confluence password":         {"Confluence", password, `"confluence":{"url":"%s","username":"lee","password":"` + password + `"}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, srv := newWorld(t), newFakeServer(t, false)
+			echoName(srv, tc.product, tc.echo)
+			w.saveSettings(`{"version":1,"tlsVerify":false,` + strings.Replace(tc.doc, "%s", srv.URL, 1) + `}`)
+			code, screen := runAnswering(w, script([]step{ask(listPrompt, ""), ask("(none = no agents): ", "none"), ask(savePrompt, "")}, pathAnswer("n"))...)
+			has(t, screen,
+				"Checking ... "+tc.product+" gave an unexpected answer (200).\n  Use the base address only, without a page path.\n"+uncheckedMenu,
+				"Not checked: "+tc.product+". It may not work until you can reach it.\n")
+			lacks(t, screen, "Signed in as", tc.echo)
+			if code != 0 {
+				t.Fatalf("exit %d\n%s", code, screen)
+			}
+		})
+	}
+}
+
+// The token that a server returns as the user name is not suggested, saved or sent on.
+func TestEchoedTokenIsNotReused(t *testing.T) {
+	setup := func(t *testing.T) (*world, *fakeServer, []step) {
+		w, srv := newWorld(t), newFakeServer(t, false)
+		echoName(srv, "Jira", jiraToken)
+		team := w.template(`{"version":1,"jira":{"url":"` + srv.URL + `","apiVersion":"10.7"},"confluence":{"url":"` + srv.URL +
+			`/wiki"},"bitbucket":{"url":"` + srv.URL + `","projectKey":"APP"}}`)
+		return w, srv, []step{ask(templateAsk, team), ask(listPrompt, ""), ask("Token: ", jiraToken)}
+	}
+
+	t.Run("not suggested for Confluence", func(t *testing.T) {
+		w, _, steps := setup(t)
+		code, screen := runAnswering(w, append(steps, keys("User name (", "\x03"))...)
+		has(t, screen, "User name (press Enter to sign in later): ")
+		lacks(t, screen, jiraToken)
+		if code != 130 {
+			t.Fatalf("exit %d\n%s", code, screen)
+		}
+	})
+
+	rest := []step{ask("User name (", ""), ask("Token: ", bbToken), ask("(none = no agents): ", "none"), ask(savePrompt, "")}
+	t.Run("not saved", func(t *testing.T) {
+		w, _, steps := setup(t)
+		code, screen := runAnswering(w, script(steps, rest, pathAnswer("n"))...)
+		saved := w.saved()
+		if code != 0 || saved.Jira.Token != jiraToken || saved.Confluence.Username != "" || saved.Bitbucket.UserSlug != "" {
+			t.Fatalf("exit %d, Confluence user %q, Bitbucket user %q\n%s", code, saved.Confluence.Username, saved.Bitbucket.UserSlug, screen)
+		}
+		has(t, screen, "Bitbucket user       not set\n")
+	})
+
+	t.Run("not sent to Confluence", func(t *testing.T) {
+		w, srv, steps := setup(t)
+		_, screen := runAnswering(w, script(steps, rest, pathAnswer("n"))...)
+		for _, request := range srv.seen() {
+			path, authorization, _ := strings.Cut(request, " ")
+			if strings.HasSuffix(path, "/rest/api/user/current") {
+				t.Fatalf("Confluence got a sign-in: %s %s\n%s", path, authorization, screen)
+			}
+		}
+	})
+}
+
+// A name equal to the entered one stays valid, even if a short password is part of it.
+func TestEnteredUserNameIsNotAnEcho(t *testing.T) {
+	w, srv := newWorld(t), newFakeServer(t, false)
+	srv.accept = append(srv.accept, "le")
+	echoName(srv, "Jira", "Lee")
+	w.saveSettings(`{"version":1,"tlsVerify":false,"jira":{"url":"` + srv.URL + `","apiVersion":"legacy","username":"lee","password":"le"}}`)
+	code, screen := w.run(script([]step{ask(listPrompt, ""), ask("(none = no agents): ", "none"), ask(savePrompt, "")}, pathAnswer("n"))...)
+	has(t, screen, "Checking ... Signed in as Lee.\n")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s", code, screen)
+	}
+}
+
+// A redirect that carries the token in its host shows no host and is not followed.
+func TestEchoedTokenInARedirectIsHidden(t *testing.T) {
+	w, srv := newWorld(t), newFakeServer(t, false)
+	srv.override = func(rw http.ResponseWriter, r *http.Request) bool {
+		http.Redirect(rw, r, "https://"+jiraToken+".example/", http.StatusFound)
+		return true
+	}
+	team := w.template(`{"version":1,"jira":{"url":"` + srv.URL + `","apiVersion":"10.7"}}`)
+	code, screen := w.run(
+		ask(templateAsk, team), ask(listPrompt, ""),
+		ask("Token: ", jiraToken),
+		keys("Jira URL (none = do not use Jira): ", "\x03"),
+	)
+	has(t, screen, "    to    https://?\n", "  Your token was not sent to the second address.\n")
+	lacks(t, screen, jiraToken)
+	if code != 130 || len(srv.seen()) != 1 {
+		t.Fatalf("exit %d, origin requests %d\n%s", code, len(srv.seen()), screen)
 	}
 }

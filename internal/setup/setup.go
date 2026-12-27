@@ -31,8 +31,9 @@ type system struct {
 	home           string
 	workDir        string
 	executable     string
-	getenv         func(string) string // process environment
-	userEnv        func(string) string // stored Windows user environment, empty on Linux
+	getenv         func(string) string    // process environment
+	userEnv        func(string) string    // stored Windows user environment, empty on Linux
+	machinePath    func() (string, error) // stored PATH of all Windows users, empty on Linux
 	userPath       func() (string, error)
 	appendUserPath func(dir string) error
 	openConsole    func() (console.Device, error)
@@ -59,6 +60,7 @@ func newSystem() (*system, error) {
 		executable:     executable,
 		getenv:         os.Getenv,
 		userEnv:        platforms.UserEnv,
+		machinePath:    platforms.MachinePath,
 		userPath:       platforms.UserPath,
 		appendUserPath: platforms.AppendUserPath,
 		openConsole:    platforms.OpenConsole,

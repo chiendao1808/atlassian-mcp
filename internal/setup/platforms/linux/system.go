@@ -11,6 +11,8 @@ import (
 // Linux has no stored user environment besides the shell profile, which setup never reads.
 func UserEnv(string) string { return "" }
 
+func MachinePath() (string, error) { return "", nil }
+
 func UserPath() (string, error) { return "", nil }
 
 func AppendUserPath(string) error { return nil }

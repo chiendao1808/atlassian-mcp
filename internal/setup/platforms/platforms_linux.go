@@ -15,6 +15,7 @@ var (
 	MovePrivate       = linux.MovePrivate
 
 	UserEnv        = linux.UserEnv
+	MachinePath    = linux.MachinePath
 	UserPath       = linux.UserPath
 	AppendUserPath = linux.AppendUserPath
 	ReplaceFile    = linux.ReplaceFile

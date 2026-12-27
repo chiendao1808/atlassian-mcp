@@ -42,8 +42,17 @@ func expand(value string, kind uint32) string {
 	return value
 }
 
+// MachinePath is the part of the PATH that all users get. Windows puts it before the user PATH.
+func MachinePath() (string, error) {
+	return storedPath(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Control\Session Manager\Environment`)
+}
+
 func UserPath() (string, error) {
-	key, err := registry.OpenKey(registry.CURRENT_USER, "Environment", registry.QUERY_VALUE)
+	return storedPath(registry.CURRENT_USER, "Environment")
+}
+
+func storedPath(root registry.Key, environment string) (string, error) {
+	key, err := registry.OpenKey(root, environment, registry.QUERY_VALUE)
 	if err != nil {
 		return "", err
 	}

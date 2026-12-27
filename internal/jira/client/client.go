@@ -216,9 +216,12 @@ func (c *Client) do(ctx context.Context, authenticator RequestAuthenticator, met
 	return nil
 }
 
+// urlFor keeps the escapes of the configured context path. apiPath is raw text and is escaped here.
 func (c *Client) urlFor(apiPath string, query map[string][]string) string {
 	u := *c.baseURL
-	u.Path = strings.TrimRight(c.baseURL.Path, "/") + "/rest/api/2/" + strings.TrimLeft(apiPath, "/")
+	api := url.URL{Path: "/rest/api/2/" + strings.TrimLeft(apiPath, "/")}
+	u.RawPath = strings.TrimRight(c.baseURL.EscapedPath(), "/") + api.EscapedPath()
+	u.Path, _ = url.PathUnescape(u.RawPath) // cannot fail, because EscapedPath returns valid escapes
 	q := url.Values{}
 	for key, values := range query {
 		for _, value := range values {

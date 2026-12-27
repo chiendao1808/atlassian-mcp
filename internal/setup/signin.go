@@ -292,6 +292,7 @@ func (s *session) check(p *product) (bool, error) {
 		return false, err
 	}
 	s.Printf("  Checking ... ")
+	p.account = "" // the name of an earlier check must not outlive a check that fails
 	result := probe(s.Ctx, shared, p)
 	if err := s.Discard(); err != nil {
 		s.Printf("\n")
@@ -364,7 +365,7 @@ func (s *session) handleRedirect(p *product, target transport.RedirectError) (bo
     to    %s
   Your %s was not sent to the second address.
   Enter the final base address of %s. Ask your team if you are not sure.
-`, showOrigin(originOf(p.url)), showOrigin(target), p.secretName(), p.name)
+`, showOrigin(originOf(p.url)), showOrigin(p.hideEcho(target)), p.secretName(), p.name)
 	answer, err := s.askURL(console.Text("  %s URL (none = do not use %s): ", p.name, p.name), "")
 	if err != nil {
 		return false, err

@@ -22,6 +22,10 @@ The server uses one source only. With `--config PATH` it ignores environment var
 
 Setup and the server block every redirect that changes the scheme, host or port, before the next request. Redirects within the same origin still work. The redirect rule does not protect against interception while TLS verification is off.
 
+A server could send your credential back as a user name or inside a redirect address. Setup does not accept a user name that contains the token or password that it sent, or the Base64 text of `user:password`. It ignores case and also checks the name after one percent decode. Setup then does not show, suggest or save that name or send it to another product. The user name that you typed stays valid. In a blocked redirect, setup shows `?` for a scheme, host or port that contains the credential, and for a host that is a part of it. `http`, `https` and the host that you entered stay visible.
+
+This check has limits. A server that splits or changes the credential in another way can avoid it, and a very short password can hide a harmless name. It covers setup only, not the results of tools.
+
 The installers check SHA-256 checksums from the same release. This finds damaged or changed files but does not prove who published them.
 
 ## Tools and logs

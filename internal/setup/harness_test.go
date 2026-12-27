@@ -181,24 +181,29 @@ func newFakeServer(t *testing.T, tls bool) *fakeServer {
 }
 
 type world struct {
-	t         *testing.T
-	home      string
-	work      string
-	exe       string
-	env       map[string]string
-	userEnv   map[string]string
-	userPath  string
-	pathErr   error // of the PATH write
-	appended  []string
-	onAppend  func()
-	found     []string // agent commands on the fake PATH
-	claude    func(args []string) (string, error)
-	replace   func(from, to string) error
-	wrapStore func(*storage.FileStore) storage.Store
-	cols      int
-	cancel    context.CancelFunc
-	restored  int
-	con       *scriptConsole
+	t       *testing.T
+	home    string
+	work    string
+	exe     string
+	env     map[string]string
+	userEnv map[string]string
+	// The stored PATH values of Windows and the errors of reading them. The PATH of this terminal
+	// is in env.
+	machinePath string
+	machineErr  error
+	userPath    string
+	userErr     error
+	pathErr     error // of the PATH write
+	appended    []string
+	onAppend    func()
+	found       []string // agent commands on the fake PATH
+	claude      func(args []string) (string, error)
+	replace     func(from, to string) error
+	wrapStore   func(*storage.FileStore) storage.Store
+	cols        int
+	cancel      context.CancelFunc
+	restored    int
+	con         *scriptConsole
 }
 
 func newWorld(t *testing.T) *world {
@@ -215,6 +220,7 @@ func newWorld(t *testing.T) *world {
 		name += ".exe"
 	}
 	w.exe = filepath.Join(w.home, ".local", "bin", name)
+	w.program(w.exe)
 	w.claude = func([]string) (string, error) { return "", errors.New("claude must not run in this case") }
 	return w
 }
@@ -237,7 +243,10 @@ func (w *world) system(con *scriptConsole) *system {
 		executable: w.exe,
 		getenv:     func(n string) string { return w.env[n] },
 		userEnv:    func(n string) string { return w.userEnv[n] },
-		userPath:   func() (string, error) { return w.userPath, nil },
+		machinePath: func() (string, error) {
+			return w.machinePath, w.machineErr
+		},
+		userPath: func() (string, error) { return w.userPath, w.userErr },
 		appendUserPath: func(dir string) error {
 			if w.onAppend != nil {
 				w.onAppend()

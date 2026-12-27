@@ -39,17 +39,23 @@ func (s *session) askPath(withAgents bool) (bool, error) {
 	return yes, err
 }
 
-// findByName looks for the first atlassian-mcp on a PATH, as a terminal does, and reports whether
-// that is this program.
-func (s *session) findByName(list string) (found, mine bool) {
+// lookup says what the name atlassian-mcp starts.
+type lookup int
+
+const (
+	findsNothing lookup = iota
+	findsOther
+	findsThis
+	findsUnknown // a stored PATH could not be read
+)
+
+// findByName looks for the first atlassian-mcp on a PATH, as a terminal does.
+func (s *session) findByName(list string) lookup {
 	extensions := []string{""}
 	if onWindows {
 		extensions = strings.Split(cmp.Or(s.getenv("PATHEXT"), ".COM;.EXE;.BAT;.CMD"), ";")
 	}
 	for _, dir := range filepath.SplitList(list) {
-		if s.hasUsualName() && pathlist.SamePathEntry(dir, filepath.Dir(s.executable)) {
-			return true, true
-		}
 		if dir = strings.TrimSpace(dir); dir == "" && onWindows {
 			continue
 		}
@@ -61,20 +67,28 @@ func (s *session) findByName(list string) (found, mine bool) {
 			if err != nil || !info.Mode().IsRegular() || !onWindows && info.Mode().Perm()&0o111 == 0 {
 				continue
 			}
-			own, err := os.Stat(s.executable)
-			return true, err == nil && os.SameFile(info, own)
+			if own, err := os.Stat(s.executable); err == nil && os.SameFile(info, own) {
+				return findsThis
+			}
+			return findsOther
 		}
 	}
-	return false, false
+	return findsNothing
 }
 
-// nextPath is the PATH of a new terminal, as far as setup can know it.
-func (s *session) nextPath() string {
-	path := s.getenv("PATH")
-	if onWindows {
-		if stored, err := s.userPath(); err == nil {
-			path += ";" + stored
-		}
+// findLater looks on the PATH of new terminals. Windows builds it from the stored values, so an
+// entry of this terminal alone proves nothing. Linux stores none, so this terminal has to do.
+func (s *session) findLater() lookup {
+	if !onWindows {
+		return s.findByName(s.getenv("PATH"))
 	}
-	return path
+	machine, err := s.machinePath()
+	if err != nil {
+		return findsUnknown
+	}
+	user, err := s.userPath()
+	if err != nil {
+		return findsUnknown
+	}
+	return s.findByName(machine + ";" + user)
 }

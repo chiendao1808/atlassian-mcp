@@ -21,6 +21,11 @@ func LoadConfig(getenv func(string) string, shared config.Shared) (Config, bool,
 	if rawBase == "" {
 		return Config{}, false, nil
 	}
+	// Trimmed as text, because a change of the parsed path would lose its escapes. The end of a query
+	// or fragment stays, so that the check below still refuses it.
+	if !strings.ContainsAny(rawBase, "?#") {
+		rawBase = strings.TrimRight(rawBase, "/")
+	}
 	u, err := url.Parse(rawBase)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return Config{}, true, fmt.Errorf("CONFLUENCE_BASE_URL must be an http or https URL")
@@ -28,7 +33,6 @@ func LoadConfig(getenv func(string) string, shared config.Shared) (Config, bool,
 	if u.RawQuery != "" || u.Fragment != "" {
 		return Config{}, true, fmt.Errorf("CONFLUENCE_BASE_URL must not include query or fragment")
 	}
-	u.Path = strings.TrimRight(u.Path, "/")
 	ca := strings.TrimSpace(getenv("CONFLUENCE_CA_FILE"))
 	if shared.TLSVerify && ca != "" {
 		if _, err := os.Stat(ca); err != nil {

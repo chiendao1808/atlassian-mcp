@@ -87,10 +87,13 @@ func (c *Client) GetJSON(ctx context.Context, cred auth.Credential, apiPath stri
 	return nil
 }
 
-// urlFor preserves a configured context path while adding Confluence's /rest/api prefix.
+// urlFor keeps the escapes of the configured context path while adding Confluence's /rest/api
+// prefix. apiPath is raw text and is escaped here.
 func (c *Client) urlFor(apiPath string, query map[string][]string) string {
 	u := *c.baseURL
-	u.Path = strings.TrimRight(c.baseURL.Path, "/") + "/rest/api/" + strings.TrimLeft(apiPath, "/")
+	api := url.URL{Path: "/rest/api/" + strings.TrimLeft(apiPath, "/")}
+	u.RawPath = strings.TrimRight(c.baseURL.EscapedPath(), "/") + api.EscapedPath()
+	u.Path, _ = url.PathUnescape(u.RawPath) // cannot fail, because EscapedPath returns valid escapes
 	q := url.Values{}
 	for key, values := range query {
 		for _, value := range values {

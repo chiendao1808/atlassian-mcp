@@ -1961,11 +1961,38 @@ test_final_paths_and_readme_bootstrap_contract() {
   assert_file "$REPO_ROOT/scripts/install-from-remote.sh"
   [[ ! -e "$REPO_ROOT/install-from-remote.sh" ]] || fail "root bash installer should not exist"
   assert_contains "$REPO_ROOT/README.md" "https://github.com/chiendao1808/atlassian-mcp/releases/latest/download/install.sh"
-  # One paragraph must say that redirects changing scheme, host or port are blocked.
-  awk 'BEGIN { RS = "" } { p = tolower($0) } p ~ /redirect/ && p ~ /block/ && p ~ /scheme/ && p ~ /host/ && p ~ /port/ { found = 1 } END { exit !found }' \
-    <(tr -d '\r' <"$REPO_ROOT/README.md") ||
+  readme_says_redirects_are_blocked "$REPO_ROOT/README.md" ||
     fail "README.md does not say that redirects changing scheme, host or port are blocked"
+  printf 'Redirects that change the scheme, host or\nport are not blocked.\n' >"$TMP_ROOT/negated-readme.md"
+  ! readme_says_redirects_are_blocked "$TMP_ROOT/negated-readme.md" ||
+    fail "the README check accepts a sentence that says redirects are not blocked"
+  printf 'Setup and the server do not block every redirect that changes the scheme, host or\nport.\n' >"$TMP_ROOT/negated-readme.md"
+  ! readme_says_redirects_are_blocked "$TMP_ROOT/negated-readme.md" ||
+    fail "the README check accepts a sentence that says setup and the server do not block redirects"
   assert_not_contains "$REPO_ROOT/README.md" "--source-repo-url"
+}
+
+# One paragraph must hold the claim itself. Line breaks and letter case do not matter.
+readme_says_redirects_are_blocked() {
+  awk 'BEGIN { RS = "" } { gsub(/[[:space:]]+/, " "); if (index(tolower($0), "setup and the server block every redirect that changes the scheme, host or port")) found = 1 } END { exit !found }' \
+    <(tr -d '\r' <"$1")
+}
+
+# Runs the installer over a project Codex file that it must refuse, and checks that nothing changed.
+assert_codex_file_refused() {
+  local name="$1" content="$2" reason="$3"
+  local dir="$TMP_ROOT/$name"
+  local config="$dir/project/.codex/config.toml"
+  mkdir -p "${config%/*}"
+  printf '%b' "$content" >"$config"
+  cp "$config" "$dir/before.toml"
+  run_installer_expect_failure "$name" --agents both --enable-jira --jira-base-url https://jira.internal.example.com/jira
+  assert_contains "$dir/output" "$reason"
+  assert_contains "$dir/output" "run: atlassian-mcp setup"
+  # The fakes log every download and every claude call.
+  [[ ! -s "$dir/commands.log" ]] || fail "$name: downloaded or called claude: $(cat "$dir/commands.log")"
+  [[ ! -e "$dir/install/atlassian-mcp" ]] || fail "$name: installed the program"
+  cmp -s "$dir/before.toml" "$config" || fail "$name: changed the Codex file"
 }
 
 # A table next to an inline mcp_servers value makes the whole Codex file invalid, so the installer
@@ -1978,6 +2005,13 @@ test_codex_inline_mcp_servers_value() {
     "'mcp_servers' = { other = { command = \"x\" } }\r\n"
     'model = "m"\r\nmcp_servers = { other = { command = "x" } }\r\n'
     'mcp_servers = { other = { command = "x" } }\n# BEGIN atlassian-mcp managed block\n[mcp_servers.atlassian]\ncommand = "old"\n# END atlassian-mcp managed block\n'
+    # A quoted key in brackets is not a table header.
+    '"[x]" = true\nmcp_servers = {}\n'
+  )
+  local -a entries=(
+    '  ["mcp_servers"."atlassian"]\ncommand = "docker"\n'
+    '"[x]" = true\nmcp_servers.atlassian = {}\n'
+    '[mcp_servers]\n"[x]" = 1\natlassian = {}\n'
   )
   local -a tables=(
     '[mcp_servers]\n'
@@ -1986,22 +2020,14 @@ test_codex_inline_mcp_servers_value() {
     'mcp_servers.other = { command = "x" }\n'
     '# mcp_servers = { other = {} }\n'
     '[profiles.p]\nmcp_servers = { other = {} }\n'
+    '"[mcp_servers.atlassian]" = true\n'
   )
-  local index name dir config
+  local index name config headers
   for index in "${!inline[@]}"; do
-    name="codex-inline-$index"
-    dir="$TMP_ROOT/$name"
-    config="$dir/project/.codex/config.toml"
-    mkdir -p "${config%/*}"
-    printf '%b' "${inline[$index]}" >"$config"
-    cp "$config" "$dir/before.toml"
-    run_installer_expect_failure "$name" --agents both --enable-jira --jira-base-url https://jira.internal.example.com/jira
-    assert_contains "$dir/output" "gives mcp_servers an inline value"
-    assert_contains "$dir/output" "run: atlassian-mcp setup"
-    # The fakes log every download and every claude call.
-    [[ ! -s "$dir/commands.log" ]] || fail "$name: downloaded or called claude: $(cat "$dir/commands.log")"
-    [[ ! -e "$dir/install/atlassian-mcp" ]] || fail "$name: installed the program"
-    cmp -s "$dir/before.toml" "$config" || fail "$name: changed the Codex file"
+    assert_codex_file_refused "codex-inline-$index" "${inline[$index]}" "gives mcp_servers an inline value"
+  done
+  for index in "${!entries[@]}"; do
+    assert_codex_file_refused "codex-entry-$index" "${entries[$index]}" "already has an atlassian entry that this installer did not create"
   done
   for index in "${!tables[@]}"; do
     name="codex-tables-$index"
@@ -2010,7 +2036,8 @@ test_codex_inline_mcp_servers_value() {
     printf '%b' "${tables[$index]}" >"$config"
     cp "$config" "$TMP_ROOT/$name/before.toml"
     run_installer "$name" --agents codex --enable-jira --jira-base-url https://jira.internal.example.com/jira
-    assert_count "$config" "[mcp_servers.atlassian]" 1
+    headers="$(grep -c -x -F '[mcp_servers.atlassian]' "$config" || :)"
+    [[ "$headers" == 1 ]] || fail "$name: $headers atlassian table headers, want 1"
     cmp -s "$TMP_ROOT/$name/before.toml" <(head -c "$(wc -c <"$TMP_ROOT/$name/before.toml")" "$config") ||
       fail "$name: other content changed"
   done

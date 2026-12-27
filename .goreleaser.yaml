@@ -25,7 +25,7 @@ archives:
       - binary
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
 
-# temporary: restore Debian packaging, checksum, and SBOM entries after the Ubuntu CI failure is diagnosed.
+# The release has no Debian package. Its package, checksum and SBOM entries stay here as comments.
 # nfpms:
 #   - id: deb
 #     ids:

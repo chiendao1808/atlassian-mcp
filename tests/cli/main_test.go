@@ -51,11 +51,34 @@ func buildAndRun(m *testing.M) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	if out, err := exec.CommandContext(ctx, "go", "build", "-o", binaryPath, "../../cmd/atlassian-mcp").CombinedOutput(); err != nil {
+	if out, err := buildBinary(ctx, dir); err != nil {
 		fmt.Fprintf(os.Stderr, "build test binary: %v\n%s", err, out)
 		return 1
 	}
 	return m.Run()
+}
+
+// buildBinary builds the program offline with the Go that this module selects. The build gets a
+// private home and temp folder and only the settings listed here. It reuses the filled caches.
+func buildBinary(ctx context.Context, dir string) ([]byte, error) {
+	out, err := exec.CommandContext(ctx, "go", "env", "-json", "GOROOT", "GOCACHE", "GOMODCACHE", "GOPATH").Output()
+	if err != nil {
+		return out, err
+	}
+	var goEnv map[string]string
+	if err := json.Unmarshal(out, &goEnv); err != nil {
+		return out, err
+	}
+	goTool := filepath.Join(goEnv["GOROOT"], "bin", "go")
+	if runtime.GOOS == "windows" {
+		goTool += ".exe"
+	}
+	cmd := exec.CommandContext(ctx, goTool, "build", "-buildvcs=false", "-o", binaryPath, "../../cmd/atlassian-mcp")
+	cmd.Env = childEnv(dir, map[string]string{
+		"PATH": os.Getenv("PATH"), "GOCACHE": goEnv["GOCACHE"], "GOMODCACHE": goEnv["GOMODCACHE"], "GOPATH": goEnv["GOPATH"],
+		"GOENV": "off", "GOPROXY": "off", "GOTOOLCHAIN": "local", "GOFLAGS": "",
+	})
+	return cmd.CombinedOutput()
 }
 
 type syncBuffer struct {

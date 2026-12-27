@@ -8,22 +8,20 @@ Date: 2026-08-11
 
 ## Status
 
-Active - release-ID draft validation/publish fix is in place and local static
-checks passed. A user-directed temporary diagnostic bypass disables Debian
-package generation and Debian tag draft validation, allowing a hosted
-no-Debian tag/draft workflow test. This is not the production release contract:
-Debian generation, Debian SBOM expectations, and `.deb` checks must be restored
-before an actual release. GitHub-hosted artifact validation, protected release
-approval, and external same-tag compatibility gates have not run after this
-fix. On 2026-08-15, the user approved a follow-up scope extension to switch the
+Active - draft validation and publication use release IDs. The coming release
+has no Debian package and no Debian SBOM, by user decision of 2026-12-27. The
+Debian lines stay in the workflow and the GoReleaser configuration only as
+comments. GitHub-hosted artifact validation, protected release
+approval, and external same-tag compatibility gates have not run for this
+contract. On 2026-08-15, the user approved a follow-up scope extension to switch the
 PowerShell and Bash installers from source-build defaults to verified published
 release binary downloads, while retaining explicit local/offline `-Binary` /
 `--binary` overrides.
 
 On 2026-12-27 the release contract was extended for `atlassian-mcp setup`
 ([ADR-0008](../../decisions/0008-file-config-and-setup.md)): every release also
-contains `install.ps1` and `install.sh`. While the Debian bypass is active, the
-exact inventory is seven files. No hosted run has proven this contract yet.
+contains `install.ps1` and `install.sh`. The exact inventory is seven files. No
+hosted run has proven this contract yet.
 
 ## Outcome
 
@@ -34,25 +32,29 @@ organizational compatibility gates pass.
 
 Acceptance criteria:
 
-- GoReleaser uploads only these amd64 delivery artifacts: one Windows `.exe`,
-  one raw Linux executable, and one Debian `.deb`.
+- GoReleaser uploads only these amd64 delivery artifacts: one Windows `.exe`
+  and one raw Linux executable.
 - The release also contains one SHA-256 checksum manifest, an SPDX JSON SBOM
-  for each delivery artifact, and the unchanged scripts `install.ps1` and
+  for each of the two programs, and the unchanged scripts `install.ps1` and
   `install.sh`. All other uploaded assets start with `atlassian-mcp_`.
+- The release has exactly these seven files. It has no Debian package and no
+  Debian SBOM.
 - Both programs print the line `Capabilities: setup` for `--help`, because the
   install scripts refuse a program without it.
 - The draft release notes explain the blocked redirects and the deprecated
   installers.
 - The Windows and Linux binaries report `atlassian-mcp <tag-without-v>` from
-  `--version`; the `.deb` installs the same Linux binary at
-  `/usr/bin/atlassian-mcp`.
+  `--version`.
 - GitHub-hosted CI runs Go tests on Ubuntu and Windows, Go race tests on
   Ubuntu, and existing contract tests, ShellCheck,
   Bash installer tests, PSScriptAnalyzer, Pester, GoReleaser configuration and
   snapshot checks, checksum verification, SBOM parsing, artifact inventory
   checks, and platform execution checks.
-- CI rejects Darwin, arm64, archives, RPMs, container images, or any other
-  GoReleaser-uploaded asset.
+- CI rejects Darwin, arm64, archives, Debian packages, RPMs, container images,
+  or any other GoReleaser-uploaded asset.
+- Publication changes only the draft with the release ID that both draft
+  validators downloaded from, and only if its tag, redirect note and assets are
+  still the checked ones.
 - The release remains a draft until the pinned organizational Claude Code and
   Codex smoke evidence and internal Jira Server 6.4.14 / Bitbucket Server
   5.10.2 staging evidence are recorded and a protected `release` environment is
@@ -113,7 +115,7 @@ In scope:
 
 - GoReleaser v2 configuration for exactly `linux_amd64_v1` and
   `windows_amd64_v1`.
-- Raw Windows and Linux binaries, one Debian package, SHA-256 checksums, SPDX
+- Raw Windows and Linux binaries, both install scripts, SHA-256 checksums, SPDX
   JSON SBOMs, and Git-derived GitHub release notes.
 - Linker-injected release version with the existing `0.1.0` value retained as
   the source-checkout fallback.
@@ -133,7 +135,7 @@ Out of scope:
 - Docker or any container image.
 - arm64 or any non-amd64 architecture.
 - macOS release artifacts.
-- RPM, APK, MSI, MSIX, Homebrew, Scoop, or other package formats.
+- Debian, RPM, APK, MSI, MSIX, Homebrew, Scoop, or other package formats.
 - Apt/Yum/other package repositories.
 - An auto-updater or update-notification feature.
 - Artifact signing, provenance attestations, or key management; checksums and
@@ -152,7 +154,7 @@ Use the fewest release surfaces that cover the approved outcome:
 | File | Responsibility |
 |---|---|
 | `cmd/atlassian-mcp/main.go` | Make the existing version value linker-injectable while preserving local-build behavior. |
-| `.goreleaser.yaml` | Define the two amd64 binaries, raw uploads, `.deb`, checksums, SBOMs, changelog, draft release, and deterministic names. |
+| `.goreleaser.yaml` | Define the two amd64 binaries, raw uploads, checksums, SBOMs, changelog, draft release, and deterministic names. |
 | `.github/workflows/release.yml` | Run quality gates, build snapshots, create draft releases, validate exact assets on hosted runners, and publish after protected approval. |
 | `README.md` | Document asset selection, checksum verification, installation, version check, and source-build fallback. |
 | `docs/plans/active/release-amd64-artifacts.md` | Track decisions, progress, automated evidence, external evidence, recovery, and the final result. |
@@ -170,17 +172,17 @@ download them through `releases/latest/download/`:
 
 - `atlassian-mcp_<version>_windows_amd64.exe`
 - `atlassian-mcp_<version>_linux_amd64`
-- `atlassian-mcp_<version>_linux_amd64.deb`
 - `atlassian-mcp_<version>_checksums.txt`
 - `atlassian-mcp_<version>_windows_amd64.sbom.json`
 - `atlassian-mcp_<version>_linux_amd64.sbom.json`
-- `atlassian-mcp_<version>_linux_amd64.deb.sbom.json`
 - `install.ps1`
 - `install.sh`
 
 GoReleaser `archives.formats: [binary]` publishes the executables directly,
-not inside `.zip` or `.tar.gz` archives. The checksum manifest covers the two
-executables, the `.deb` and both scripts; CI parses all three SBOM documents independently.
+not inside `.zip` or `.tar.gz` archives. The public checksum manifest has four
+rows: the two executables and both scripts. CI parses both SBOM documents
+independently. Separately, the Ubuntu draft validator records the hashes of all
+seven files for the publication job. That record is not a release file.
 
 ### Automated checks versus external gates
 
@@ -190,7 +192,7 @@ executables, the `.deb` and both scripts; CI parses all three SBOM documents ind
 | Go race tests | GitHub-hosted Ubuntu | Job logs and check conclusion | Blocks draft creation. |
 | ShellCheck and Bash installer tests | GitHub-hosted Ubuntu | Job logs and check conclusion | Blocks draft creation. |
 | PSScriptAnalyzer and Pester | GitHub-hosted Windows | Job logs and check conclusion | Blocks draft creation. |
-| GoReleaser config/snapshot, inventory, checksums, SBOMs, Linux raw binary, and `.deb` | GitHub-hosted Ubuntu | Job logs plus Actions artifacts or draft assets | Blocks draft creation/publication. |
+| GoReleaser config/snapshot, inventory, checksums, SBOMs, and Linux raw binary | GitHub-hosted Ubuntu | Job logs plus Actions artifacts or draft assets | Blocks draft creation/publication. |
 | Windows `.exe` execution and version | GitHub-hosted Windows | Job logs from the downloaded snapshot/draft asset | Blocks draft creation/publication. |
 | Claude Code smoke on the organization's pinned version | Organization-managed client environment | Version, tested commit/tag, result, date, and evidence link recorded for the protected release approval | External gate; not claimed as GitHub-hosted automation. |
 | Codex smoke on the organization's pinned version | Organization-managed client environment | Version, tested commit/tag, result, date, and evidence link recorded for the protected release approval | External gate; not claimed as GitHub-hosted automation. |
@@ -214,16 +216,12 @@ responses must not be placed in the workflow, release assets, or public logs.
 - The binary archive format is `binary`, with an upload name template that
   includes project, version, OS, and architecture. No archive files are
   produced.
-- The one nFPM entry consumes the Linux build, sets `formats: [deb]`, installs
-  into `/usr/bin`, sets the approved Maintainer exactly as recorded in
-  **Decisions**, and sets the License exactly to `MIT`. It declares no
-  package-manager dependencies unless executable inspection proves one is
-  necessary.
+- No nFPM entry is active. The Debian entry stays as a comment with the
+  Maintainer and License that **Decisions** records.
 - The checksum algorithm is explicitly `sha256` with one deterministic
   manifest.
-- Two SBOM entries catalog the binary artifacts and Debian package separately
-  with Syft's SPDX JSON output. CI installs a pinned Syft release before
-  GoReleaser runs.
+- One SBOM entry catalogs each of the two binaries with Syft's SPDX JSON
+  output. CI installs a pinned Syft release before GoReleaser runs.
 - Changelog generation uses GoReleaser's `git` implementation without filters,
   so release notes do not silently omit repository changes.
 - GoReleaser's source-archive, Docker, signing, package-repository, and
@@ -231,11 +229,17 @@ responses must not be placed in the workflow, release assets, or public logs.
 - GoReleaser creates releases as drafts. Only the final protected job changes
   the same draft release to published; it does not rebuild or replace validated
   assets.
+- Each draft validator passes on the release ID that it downloaded from. The
+  publication job requires both IDs to be present and equal and never looks up
+  a release by tag. After it has checked the hashes again, it reads that release
+  once more and requires draft state, the exact tag, the redirect note and the
+  same asset names and IDs. It sends the checked note with the request and
+  verifies the answer.
 - The workflow uses Go `1.25.x`, pins third-party actions and release tools to
   reviewed immutable versions, and grants `contents: write` only to the jobs
   that create, list, validate, or update draft GitHub releases. Pull-request
   jobs remain read-only and never run with `pull_request_target`.
-- The tag must match `v<semantic-version>`. `v` is removed for binary/package
+- The tag must match `v<semantic-version>`. `v` is removed for binary
   version output; invalid tags fail before GoReleaser runs.
 - Installer defaults now resolve the latest stable GitHub release or a pinned
   release tag, download the matching platform executable and checksum manifest,
@@ -400,20 +404,25 @@ responses must not be placed in the workflow, release assets, or public logs.
 ## Risks And Recovery
 
 - Risk: the `.deb` License metadata is mistaken for authorization to add a
-  repository license file. Mitigation: keep `MIT` limited to the nFPM metadata,
-  do not create `LICENSE`, and have CI inspect the approved Maintainer and
-  License in the built control data before publication.
+  repository license file. Mitigation: keep `MIT` limited to the commented nFPM
+  metadata and do not create `LICENSE`.
 - Risk: target expansion occurs through GoReleaser defaults. Mitigation: use an
   explicit two-target list and an exact asset inventory assertion that rejects
   all unexpected uploads.
 - Risk: a hard-coded `0.1.0` ships under a later tag. Mitigation: linker
-  injection plus exact `--version` checks on both binaries and the installed
-  `.deb`.
+  injection plus exact `--version` checks on both binaries.
 - Risk: snapshot proof differs from published bits. Mitigation: release to a
   draft, download and validate those exact assets on both hosted operating
   systems, serialize same-ref release workflows, upload a trusted validation
   hash manifest, re-download the draft after protected approval, and publish
   only if the post-approval assets still match the validation hashes.
+- Risk: another draft with the same tag replaces the validated one while
+  approval is pending. Mitigation: publish only by the release ID of both
+  validators and compare the asset IDs directly before publication.
+- Risk: GitHub has no condition that ties the publication request to the last
+  check. An asset can still change between the two, and an edit of the note in
+  that moment is overwritten. Mitigation: do not edit the draft after approval.
+  The job verifies the answer and fails if it differs.
 - Risk: checksums are mistaken for signatures. Mitigation: README states that
   SHA-256 detects accidental or post-selection changes but does not establish
   publisher identity; signing remains explicitly out of scope.
@@ -432,6 +441,10 @@ responses must not be placed in the workflow, release assets, or public logs.
   source/configuration on a new commit, move or create a new pre-release tag,
   rerun all checks, and delete the superseded draft only after confirming the
   replacement. Do not reuse a published semantic version.
+- Recovery after a failed publication request or answer: the release may already
+  be public. Inspect that release ID first, then use the matching recovery step.
+  Never retry by tag. The validation hashes expire after seven days; after that,
+  run the draft validation again.
 - Recovery after an invalid publication: immediately delete the GitHub release
   assets/release to stop distribution, retain evidence of why it was withdrawn,
   revert the release change if necessary, fix on a new commit, and publish a
@@ -444,7 +457,8 @@ responses must not be placed in the workflow, release assets, or public logs.
 - Recovery for workflow/config regressions: revert `.goreleaser.yaml`,
   `.github/workflows/release.yml`, the version-variable change, and README
   release documentation as one coherent release-pipeline rollback; existing
-  source-build installers remain available because they are not modified.
+  source-build installers remain available because they are not modified. Keep
+  publication disabled while the publication checks are reverted.
 
 ## Decisions
 
@@ -563,6 +577,15 @@ responses must not be placed in the workflow, release assets, or public logs.
   of a runner.
 - 2026-12-27: `draft-release` also needs both snapshot validation jobs, so a
   failed snapshot check blocks the draft and publication.
+- 2026-12-27: The user decided that the coming release has no Debian package and
+  no Debian SBOM. It has seven files: two amd64 programs, their two SBOMs, both
+  install scripts and one checksum manifest. This supersedes the 2026-08-11
+  artifact list and the 2026-08-12 decisions to restore the Debian parts before
+  a release. The Debian lines stay as comments.
+- 2026-12-27: Publication uses only the release ID that both draft validators
+  report. This supersedes the 2026-08-12 decision that the publication job
+  resolves the draft by tag and sends only `draft`. It now also sends the
+  checked release note.
 
 Promote a lasting release-support policy to `docs/decisions/` only if the
 implemented behavior establishes a broader architectural rule beyond this
@@ -570,8 +593,8 @@ task-local amd64 release contract.
 
 ## Open Questions
 
-None for implementation. The Debian Maintainer and License metadata decisions
-are resolved. The `MIT` decision applies only to `.deb` metadata; adding a
+None for implementation. The coming release has no Debian package. The `MIT`
+decision applies only to `.deb` metadata; adding a
 repository `LICENSE` file remains unauthorized and out of scope.
 
 Release-time prerequisites that do not change the implementation architecture
@@ -588,8 +611,7 @@ Focused proof:
 - A CI-only linker check that builds with a sentinel version and expects exact
   `atlassian-mcp <sentinel>` output.
 - Snapshot asset inventory, SHA-256 verification, SPDX JSON parsing, Linux
-  binary execution, Debian metadata/content/install checks, and Windows `.exe`
-  execution on GitHub-hosted runners.
+  binary execution, and Windows `.exe` execution on GitHub-hosted runners.
 
 Integration or end-to-end proof:
 
@@ -809,16 +831,14 @@ Local limitations and remaining proof:
   generation, download through `download-syft`, and parsing remain
   GitHub-hosted CI proof; local fake-Syft proof covered only GoReleaser SBOM
   selection and naming.
-- Linux raw binary execution, Debian control/file-list inspection, and Debian
-  install proof remain GitHub-hosted Ubuntu proof.
+- Linux raw binary execution remains GitHub-hosted Ubuntu proof.
 - Draft-release asset download, protected release publication, Claude Code,
   Codex, Jira Server 6.4.14, and Bitbucket Server 5.10.2 evidence have not run.
 - The exact GitHub Actions concurrency behavior, artifact upload/download, and
   post-approval re-download must still be proven by a hosted tag workflow run.
-- GitHub Actions run 31555579728 must be rerun on hosted runners to confirm the
-  release-ID and asset-ID API path can validate the intended draft and reach
-  the already-intentional Debian tag-validation block while Debian generation
-  remains disabled.
+- A hosted tag workflow run must confirm that the release-ID and asset-ID API
+  path validates the intended seven-file draft, that both validators pass the
+  same release ID to the publication job, and that only this draft is published.
 - A hosted workflow rerun is still required to prove GitHub's YAML-to-pwsh
   execution path accepts the corrected Windows draft-validation arrays.
 
@@ -829,8 +849,8 @@ Local limitations and remaining proof:
 - The four affected implementation/documentation files match the artifact and
   security contracts above without additional release targets or publishers.
 - All automated GitHub-hosted checks pass for the tagged commit.
-- The exact draft assets pass Linux, Windows, checksum, SBOM, Debian, naming,
-  and version validation.
+- The exact seven draft assets pass Linux, Windows, checksum, SBOM, naming, and
+  version validation.
 - Protected same-tag Claude Code, Codex, Jira 6.4.14, and Bitbucket 5.10.2
   evidence is recorded and approved.
 - The validated draft is published unchanged and the public asset inventory is

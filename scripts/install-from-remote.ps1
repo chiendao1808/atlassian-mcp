@@ -425,16 +425,18 @@ function Assert-NoUnmanagedCodexTable($Path) {
     }
     $table = ''
     foreach ($line in Get-UnmanagedCodexLines $Path) {
+        # A quoted key can start with a bracket too, so look for a header before the quotes are removed.
+        $header = $line -match '^[ \t]*\['
         $text = $line -replace '["''\s]', ''
         if ($table -eq '' -and $text -cmatch '^mcp_servers=') {
             Die "$Path gives mcp_servers an inline value, so no server can be added; change it to [mcp_servers.NAME] tables, then run: atlassian-mcp setup"
         }
-        if ($text -cmatch '^\[mcp_servers\.atlassian[\].]' -or
+        if (($header -and $text -cmatch '^\[mcp_servers\.atlassian[\].]') -or
             ($table -eq '' -and $text -cmatch '^mcp_servers\.atlassian[.=]') -or
             ($table -cmatch '^\[mcp_servers\]' -and $text -cmatch '^atlassian[.=]')) {
             Die "$Path already has an atlassian entry that this installer did not create; to change it, run: atlassian-mcp setup"
         }
-        if ($text.StartsWith('[')) {
+        if ($header) {
             $table = $text
         }
     }

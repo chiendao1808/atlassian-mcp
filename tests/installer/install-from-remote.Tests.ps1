@@ -770,6 +770,24 @@ function Test-RerunIsIdempotentConfigFailureRollsBackAndRestrictsAcls {
     Assert-Contains (Join-Path $rollbackDir 'project\.codex\config.toml') 'original config'
 }
 
+# Runs the installer over a project Codex file that it must refuse, and checks that nothing changed.
+function Assert-CodexFileRefused($Name, $Content, $Reason) {
+    $config = Join-Path $TmpRoot "$Name\project\.codex\config.toml"
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $config) | Out-Null
+    [System.IO.File]::WriteAllText($config, $Content)
+    $result = Invoke-InstallerCase $Name @('-Agents', 'Both', '-EnableJira', '-JiraBaseUrl', 'https://jira.internal.example.com/jira')
+    if ($result.ExitCode -eq 0) { Fail "$Name unexpectedly succeeded" }
+    # The error record wraps at the console width.
+    $message = $result.Output -replace '\s', ''
+    foreach ($want in @($Reason, 'run: atlassian-mcp setup')) {
+        if (-not $message.Contains(($want -replace '\s', ''))) { Fail "$Name lacks '$want': $($result.Output)" }
+    }
+    # The fakes log every download and every claude call.
+    if (Test-Path -LiteralPath $result.Log) { Fail "${Name}: downloaded or called claude: $(Get-Content -LiteralPath $result.Log -Raw)" }
+    if (Test-Path -LiteralPath (Join-Path $result.CaseDir 'install\atlassian-mcp.exe')) { Fail "${Name}: installed the program" }
+    if ([System.IO.File]::ReadAllText($config) -cne $Content) { Fail "${Name}: changed the Codex file" }
+}
+
 # A table next to an inline mcp_servers value makes the whole Codex file invalid, so the installer
 # stops before the download and any write. Every table form stays accepted.
 function Test-CodexInlineMcpServersValue {
@@ -779,7 +797,14 @@ function Test-CodexInlineMcpServersValue {
         "  `"mcp_servers`"={}`n",
         "'mcp_servers' = { other = { command = `"x`" } }`r`n",
         "model = `"m`"`r`nmcp_servers = { other = { command = `"x`" } }`r`n",
-        "mcp_servers = { other = { command = `"x`" } }`n# BEGIN atlassian-mcp managed block`n[mcp_servers.atlassian]`ncommand = `"old`"`n# END atlassian-mcp managed block`n"
+        "mcp_servers = { other = { command = `"x`" } }`n# BEGIN atlassian-mcp managed block`n[mcp_servers.atlassian]`ncommand = `"old`"`n# END atlassian-mcp managed block`n",
+        # A quoted key in brackets is not a table header.
+        "`"[x]`" = true`nmcp_servers = {}`n"
+    )
+    $entries = @(
+        "  [`"mcp_servers`".`"atlassian`"]`ncommand = `"docker`"`n",
+        "`"[x]`" = true`nmcp_servers.atlassian = {}`n",
+        "[mcp_servers]`n`"[x]`" = 1`natlassian = {}`n"
     )
     $tables = @(
         "[mcp_servers]`n",
@@ -787,25 +812,15 @@ function Test-CodexInlineMcpServersValue {
         "[mcp_servers.other]`ncommand = `"x`"`n",
         "mcp_servers.other = { command = `"x`" }`n",
         "# mcp_servers = { other = {} }`n",
-        "[profiles.p]`nmcp_servers = { other = {} }`n"
+        "[profiles.p]`nmcp_servers = { other = {} }`n",
+        "`"[mcp_servers.atlassian]`" = true`n"
     )
     $arguments = @('-EnableJira', '-JiraBaseUrl', 'https://jira.internal.example.com/jira')
     for ($i = 0; $i -lt $inline.Count; $i++) {
-        $name = "codex-inline-$i"
-        $config = Join-Path $TmpRoot "$name\project\.codex\config.toml"
-        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $config) | Out-Null
-        [System.IO.File]::WriteAllText($config, $inline[$i])
-        $result = Invoke-InstallerCase $name (@('-Agents', 'Both') + $arguments)
-        if ($result.ExitCode -eq 0) { Fail "$name unexpectedly succeeded" }
-        # The error record wraps at the console width.
-        $message = $result.Output -replace '\s', ''
-        foreach ($want in @('gives mcp_servers an inline value', 'run: atlassian-mcp setup')) {
-            if (-not $message.Contains(($want -replace '\s', ''))) { Fail "$name lacks '$want': $($result.Output)" }
-        }
-        # The fakes log every download and every claude call.
-        if (Test-Path -LiteralPath $result.Log) { Fail "${name}: downloaded or called claude: $(Get-Content -LiteralPath $result.Log -Raw)" }
-        if (Test-Path -LiteralPath (Join-Path $result.CaseDir 'install\atlassian-mcp.exe')) { Fail "${name}: installed the program" }
-        if ([System.IO.File]::ReadAllText($config) -cne $inline[$i]) { Fail "${name}: changed the Codex file" }
+        Assert-CodexFileRefused "codex-inline-$i" $inline[$i] 'gives mcp_servers an inline value'
+    }
+    for ($i = 0; $i -lt $entries.Count; $i++) {
+        Assert-CodexFileRefused "codex-entry-$i" $entries[$i] 'already has an atlassian entry that this installer did not create'
     }
     for ($i = 0; $i -lt $tables.Count; $i++) {
         $name = "codex-tables-$i"
@@ -813,8 +828,9 @@ function Test-CodexInlineMcpServersValue {
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $config) | Out-Null
         [System.IO.File]::WriteAllText($config, $tables[$i])
         Invoke-InstallerSuccess $name (@('-Agents', 'Codex') + $arguments) | Out-Null
-        Assert-Count $config '[mcp_servers.atlassian]' 1
         $written = [System.IO.File]::ReadAllText($config) -replace "`r", ''
+        $headers = [regex]::Matches($written, '(?m)^\[mcp_servers\.atlassian\]$').Count
+        if ($headers -ne 1) { Fail "${name}: $headers atlassian table headers, want 1" }
         if (-not $written.StartsWith($tables[$i].TrimEnd("`n"), [System.StringComparison]::Ordinal)) {
             Fail "${name}: other content changed: $written"
         }
@@ -1862,15 +1878,24 @@ function Test-FinalPathsAndReadmeBootstrapContract {
     if ($readme -notmatch 'irm\s+[''"]?https://github\.com/chiendao1808/atlassian-mcp/releases/latest/download/install\.ps1[''"]?\s*\|\s*iex') {
         Fail 'README.md does not install with irm .../releases/latest/download/install.ps1 | iex'
     }
-    # One paragraph must say that redirects changing scheme, host or port are blocked.
-    $explained = @($readme -split '\r?\n\s*\r?\n' | Where-Object {
-        $_ -match '\bredirect' -and $_ -match '\bscheme\b' -and $_ -match '\bhost\b' -and $_ -match '\bport\b' -and
-        $_ -match '\b(block|reject|refus|stop|not follow)'
-    })
-    if ($explained.Count -eq 0) {
+    if (-not (Test-RedirectsAreBlockedClaim $readme)) {
         Fail 'README.md does not say that redirects changing scheme, host or port are blocked'
     }
+    if (Test-RedirectsAreBlockedClaim "Redirects that change the scheme, host or`nport are not blocked.`n") {
+        Fail 'the README check accepts a sentence that says redirects are not blocked'
+    }
+    if (Test-RedirectsAreBlockedClaim "Setup and the server do not block every redirect that changes the scheme, host or`nport.`n") {
+        Fail 'the README check accepts a sentence that says setup and the server do not block redirects'
+    }
     Assert-NotContains (Join-Path $RepoRoot 'README.md') '-SourceRepoUrl'
+}
+
+# One paragraph must hold the claim itself. Line breaks and letter case do not matter.
+function Test-RedirectsAreBlockedClaim($Text) {
+    $claims = @($Text -split '\r?\n\s*\r?\n' | Where-Object {
+        ($_ -replace '\s+', ' ') -match 'setup and the server block every redirect that changes the scheme, host or port'
+    })
+    return $claims.Count -gt 0
 }
 
 # Runs the old installer with old arguments and separate streams. Always an isolated copy, so it

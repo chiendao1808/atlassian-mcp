@@ -15,6 +15,7 @@ var (
 	MovePrivate       = windows.MovePrivate
 
 	UserEnv        = windows.UserEnv
+	MachinePath    = windows.MachinePath
 	UserPath       = windows.UserPath
 	AppendUserPath = windows.AppendUserPath
 	ReplaceFile    = windows.ReplaceFile

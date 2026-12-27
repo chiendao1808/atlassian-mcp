@@ -1,8 +1,10 @@
 package setup
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -64,10 +66,7 @@ func probe(ctx context.Context, shared config.Shared, p *product) probeResult {
 		}
 		switch user.Type {
 		case "known":
-			result.user = user.Username
-			if result.user == "" {
-				result.user = p.username
-			}
+			return p.signedInAs(result, cmp.Or(user.Username, p.username))
 		case "anonymous":
 			result.outcome, result.status = rejected, 0
 		default:
@@ -83,11 +82,50 @@ func probe(ctx context.Context, shared config.Shared, p *product) probeResult {
 	}
 	var user struct{ Name string }
 	result := get("/rest/api/2/myself", &user)
-	if result.outcome == verified && user.Name == "" {
-		result.outcome = unexpected
+	if result.outcome != verified {
+		return result
 	}
-	result.user = user.Name
+	if user.Name == "" {
+		result.outcome = unexpected
+		return result
+	}
+	return p.signedInAs(result, user.Name)
+}
+
+// signedInAs refuses a user name that gives back the credential. Setup would show and save that
+// name, and send it to other servers. A short password may be part of the name that the user typed.
+func (p *product) signedInAs(result probeResult, name string) probeResult {
+	typed := !p.usesToken() && strings.EqualFold(name, p.username)
+	if whole, _ := p.echo(name); whole && !typed {
+		result.outcome = unexpected
+		return result
+	}
+	result.user = name
 	return result
+}
+
+// echo compares text from the server with the credential that the server got. It reports whether
+// the text contains all of it, and whether the text is a part of it.
+func (p *product) echo(text string) (whole, part bool) {
+	// Both steps are needed: some letters are equal only as capitals.
+	fold := func(s string) string { return strings.ToLower(strings.ToUpper(s)) }
+	sent := []string{p.secret}
+	if !p.usesToken() {
+		pair := []byte(p.username + ":" + p.secret)
+		sent = append(sent, base64.StdEncoding.EncodeToString(pair), base64.RawStdEncoding.EncodeToString(pair))
+	}
+	texts := []string{fold(text)}
+	if decoded, err := url.PathUnescape(text); err == nil {
+		texts = append(texts, fold(decoded))
+	}
+	for _, credential := range sent {
+		credential = fold(credential)
+		for _, text := range texts {
+			whole = whole || credential != "" && strings.Contains(text, credential)
+			part = part || text != "" && strings.Contains(credential, text)
+		}
+	}
+	return whole, part
 }
 
 func getJSON(ctx context.Context, client *http.Client, limit int64, p *product, path string, out any) probeResult {
@@ -157,6 +195,22 @@ func defaultPort(scheme string) string {
 		return "80"
 	}
 	return ""
+}
+
+// hideEcho replaces each part of a redirect target that gives back the credential with "?".
+func (p *product) hideEcho(target transport.RedirectError) transport.RedirectError {
+	shown := target
+	if whole, _ := p.echo(target.Scheme); whole && target.Scheme != "http" && target.Scheme != "https" {
+		shown.Scheme = "?"
+	}
+	// A slash in the credential ends the host early, so a part of the credential counts too.
+	if whole, part := p.echo(target.Host); (whole || part) && target.Host != originOf(p.url).Host {
+		shown.Host = "?"
+	}
+	if whole, _ := p.echo(target.Port); whole && target.Port != defaultPort(target.Scheme) {
+		shown.Port = "?"
+	}
+	return shown
 }
 
 // showOrigin prints an origin that a server may have chosen. Other than plain ASCII host

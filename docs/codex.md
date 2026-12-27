@@ -1,8 +1,20 @@
 # Codex MCP Configuration
 
-Register one MCP server named `atlassian` that launches the final wrapper or binary for `atlassian-mcp`. Configure non-secret environment values only, such as `JIRA_BASE_URL`, `BITBUCKET_BASE_URL`, `BITBUCKET_PROJECT_KEY`, `BITBUCKET_USER_SLUG`, CA paths, and shared timeout/TLS settings.
+Run `atlassian-mcp setup` and select Codex. See the [README](../README.md#install). Setup writes `~/.codex/config.toml` for all your projects or `<project>/.codex/config.toml` for one project. Other settings and comments stay as they are. A project entry looks like this:
 
-Do not put Jira credentials in Codex config. Use `jira_authenticate` after each new MCP process starts.
+```toml
+[mcp_servers.atlassian]
+command = "atlassian-mcp"
+args = ["--config", "~/.atlassian-mcp/credentials.json"]
+```
+
+For all your projects, `command` is the full path of the program.
+
+The old installer saved credentials in `[mcp_servers.atlassian.env]`. Setup removes that table when it replaces the old entry. If a project file with a token was ever committed, revoke the token and create a new one.
+
+Do not run the old installer after setup. It stops when it finds an `atlassian` entry that it did not create, because a second table would make the file invalid.
+
+If you use environment variables instead of setup, Codex does not pass its own environment to MCP servers. List the variables in `[mcp_servers.atlassian.env]` and keep that file private.
 
 Use Codex write approval defaults for Jira mutations:
 
@@ -10,4 +22,4 @@ Use Codex write approval defaults for Jira mutations:
 default_tools_approval_mode = "writes"
 ```
 
-Treat `jira_add_issue_comment`, `jira_update_issue_fields`, and `jira_transition_issue` as write tools. `jira_authenticate` is not an upstream mutation, but it carries a password through a tool call, so require a prompt for it when your Codex configuration supports per-tool sensitive approval.
+Treat `jira_add_issue_comment`, `jira_update_issue_fields` and `jira_transition_issue` as write tools. `jira_authenticate` can carry a password in the tool call, so require a prompt for it when your Codex configuration supports that.

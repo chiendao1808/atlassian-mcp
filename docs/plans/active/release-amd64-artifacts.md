@@ -20,6 +20,11 @@ PowerShell and Bash installers from source-build defaults to verified published
 release binary downloads, while retaining explicit local/offline `-Binary` /
 `--binary` overrides.
 
+On 2026-12-27 the release contract was extended for `atlassian-mcp setup`
+([ADR-0008](../../decisions/0008-file-config-and-setup.md)): every release also
+contains `install.ps1` and `install.sh`. While the Debian bypass is active, the
+exact inventory is seven files. No hosted run has proven this contract yet.
+
 ## Outcome
 
 Tags matching `v*` produce a draft GitHub release through GoReleaser, validate
@@ -31,13 +36,18 @@ Acceptance criteria:
 
 - GoReleaser uploads only these amd64 delivery artifacts: one Windows `.exe`,
   one raw Linux executable, and one Debian `.deb`.
-- Every uploaded asset starts with `atlassian-mcp_`; the release also contains
-  one SHA-256 checksum manifest and an SPDX JSON SBOM for each delivery
-  artifact.
+- The release also contains one SHA-256 checksum manifest, an SPDX JSON SBOM
+  for each delivery artifact, and the unchanged scripts `install.ps1` and
+  `install.sh`. All other uploaded assets start with `atlassian-mcp_`.
+- Both programs print the line `Capabilities: setup` for `--help`, because the
+  install scripts refuse a program without it.
+- The draft release notes explain the blocked redirects and the deprecated
+  installers.
 - The Windows and Linux binaries report `atlassian-mcp <tag-without-v>` from
   `--version`; the `.deb` installs the same Linux binary at
   `/usr/bin/atlassian-mcp`.
-- GitHub-hosted CI runs Go unit, race, and existing contract tests, ShellCheck,
+- GitHub-hosted CI runs Go tests on Ubuntu and Windows, Go race tests on
+  Ubuntu, and existing contract tests, ShellCheck,
   Bash installer tests, PSScriptAnalyzer, Pester, GoReleaser configuration and
   snapshot checks, checksum verification, SBOM parsing, artifact inventory
   checks, and platform execution checks.
@@ -128,8 +138,6 @@ Out of scope:
 - An auto-updater or update-notification feature.
 - Artifact signing, provenance attestations, or key management; checksums and
   SBOMs do not provide signature authenticity.
-- Changing installer behavior; the existing prebuilt-binary inputs remain the
-  integration point.
 - Adding a repository `LICENSE` file. The approved `MIT` value authorizes
   `.deb` metadata only; a repository license file still requires separate
   explicit authorization and exact approved text.
@@ -157,7 +165,8 @@ Add scripts only if a second consumer is approved later.
 ### Artifact contract
 
 Use deterministic names with these forms, with `<version>` equal to the tag
-without the leading `v`:
+without the leading `v`. The two scripts have fixed names, because users
+download them through `releases/latest/download/`:
 
 - `atlassian-mcp_<version>_windows_amd64.exe`
 - `atlassian-mcp_<version>_linux_amd64`
@@ -166,20 +175,23 @@ without the leading `v`:
 - `atlassian-mcp_<version>_windows_amd64.sbom.json`
 - `atlassian-mcp_<version>_linux_amd64.sbom.json`
 - `atlassian-mcp_<version>_linux_amd64.deb.sbom.json`
+- `install.ps1`
+- `install.sh`
 
 GoReleaser `archives.formats: [binary]` publishes the executables directly,
 not inside `.zip` or `.tar.gz` archives. The checksum manifest covers the two
-executables and the `.deb`; CI parses all three SBOM documents independently.
+executables, the `.deb` and both scripts; CI parses all three SBOM documents independently.
 
 ### Automated checks versus external gates
 
 | Gate | Execution surface | Evidence | Publication effect |
 |---|---|---|---|
-| Go unit/contract and race tests | GitHub-hosted Ubuntu | Job logs and check conclusion | Blocks draft creation. |
+| Go unit/contract tests | GitHub-hosted Ubuntu and Windows | Job logs and check conclusion | Blocks draft creation. |
+| Go race tests | GitHub-hosted Ubuntu | Job logs and check conclusion | Blocks draft creation. |
 | ShellCheck and Bash installer tests | GitHub-hosted Ubuntu | Job logs and check conclusion | Blocks draft creation. |
 | PSScriptAnalyzer and Pester | GitHub-hosted Windows | Job logs and check conclusion | Blocks draft creation. |
 | GoReleaser config/snapshot, inventory, checksums, SBOMs, Linux raw binary, and `.deb` | GitHub-hosted Ubuntu | Job logs plus Actions artifacts or draft assets | Blocks draft creation/publication. |
-| Windows `.exe` execution and version | GitHub-hosted Windows | Job logs from the downloaded snapshot/draft asset | Blocks draft publication. |
+| Windows `.exe` execution and version | GitHub-hosted Windows | Job logs from the downloaded snapshot/draft asset | Blocks draft creation/publication. |
 | Claude Code smoke on the organization's pinned version | Organization-managed client environment | Version, tested commit/tag, result, date, and evidence link recorded for the protected release approval | External gate; not claimed as GitHub-hosted automation. |
 | Codex smoke on the organization's pinned version | Organization-managed client environment | Version, tested commit/tag, result, date, and evidence link recorded for the protected release approval | External gate; not claimed as GitHub-hosted automation. |
 | Jira Server 6.4.14 and Bitbucket Server 5.10.2 contracts | Internal staging environment | Server versions, tested commit/tag, sanitized result, date, and evidence link | External staging gate; not claimed as mocked CI proof. |
@@ -369,6 +381,16 @@ responses must not be placed in the workflow, release assets, or public logs.
 - [x] Fix the hosted workflow parser failure caused by trailing commas after
   the active Windows binary-SBOM entry in both PowerShell draft-validation
   `$expectedFiles` arrays while Debian SBOM lines are temporarily commented.
+- [x] 2026-12-27 setup release: add both install scripts to the checksum
+  manifest and the release, copy them into the snapshot, require the exact
+  seven files and four checksum entries in every comparison, add native Windows
+  Go tests, both new script suites and syntax checks, and put the redirect note
+  in the draft.
+- [ ] Prove the seven-file contract in a hosted snapshot and a hosted draft.
+- [ ] Before the release, confirm that the intended users can reach both
+  `v1.1.0` raw installer scripts and the release page. Anonymous access to the
+  repository returned 404 on 2026-12-26 from one machine. The cause is unknown.
+- [ ] After publication, check both `releases/latest/download/` links.
 - [ ] Record automated job URLs and external evidence links in **Validation**
   and **Result**. Keep the plan active if a first tagged release has not yet
   passed all gates.
@@ -414,6 +436,11 @@ responses must not be placed in the workflow, release assets, or public logs.
   assets/release to stop distribution, retain evidence of why it was withdrawn,
   revert the release change if necessary, fix on a new commit, and publish a
   new patch-version tag. Do not silently replace assets under the old tag.
+- Recovery for the setup release: keep the draft or withdraw the affected
+  assets, and send users to `v1.1.0` with its old installer and environment
+  variables. Programs up to `v1.1.0` do not know `--config`, so restore the
+  agent entries first. Never delete user credentials and never remove only the
+  redirect guard.
 - Recovery for workflow/config regressions: revert `.goreleaser.yaml`,
   `.github/workflows/release.yml`, the version-variable change, and README
   release documentation as one coherent release-pipeline rollback; existing
@@ -527,6 +554,16 @@ responses must not be placed in the workflow, release assets, or public logs.
   Windows draft validators; when restoring the commented Debian SBOM item, add
   that comma back to the Windows SBOM entry in the same edit.
 
+- 2026-12-27: GoReleaser adds extra files to the release only when it
+  publishes, so they are not in the snapshot `artifacts.json`. The workflow
+  still checks the five generated files strictly, then copies both scripts and
+  checks all seven.
+- 2026-12-27: The hosted tests of the old PowerShell installer now run with
+  `INSTALLER_TEST_ISOLATE_USER_ENV=1`, so CI never changes the User environment
+  of a runner.
+- 2026-12-27: `draft-release` also needs both snapshot validation jobs, so a
+  failed snapshot check blocks the draft and publication.
+
 Promote a lasting release-support policy to `docs/decisions/` only if the
 implemented behavior establishes a broader architectural rule beyond this
 task-local amd64 release contract.
@@ -558,8 +595,9 @@ Integration or end-to-end proof:
 
 - `go test ./...`
 - `go test -race ./...`
-- `bash tests/install-from-remote_test.sh`
-- `Invoke-Pester tests/install-from-remote.Tests.ps1`
+- `bash tests/install_test.sh` and `bash tests/install-from-remote_test.sh`
+- `tests/install.Tests.ps1` in Windows PowerShell 5.1 and
+  `Invoke-Pester tests/install-from-remote.Tests.ps1`
 - Exact downloaded draft-release validation on GitHub-hosted Ubuntu and
   Windows before publication.
 - Same-tag Claude Code and Codex MCP smoke evidence on the organization's
@@ -569,9 +607,9 @@ Integration or end-to-end proof:
 
 Repository-required checks:
 
-- `shellcheck scripts/install-from-remote.sh tests/install-from-remote_test.sh`
-- `Invoke-ScriptAnalyzer` on `scripts/install-from-remote.ps1` and
-  `tests/install-from-remote.Tests.ps1`, with analyzer findings failing CI.
+- `bash -n` and `shellcheck` on both Bash installers and their test files.
+- The PowerShell 5.1 parser and `Invoke-ScriptAnalyzer` on both PowerShell
+  installers and their test files, with analyzer errors failing CI.
 - Existing repository forbidden-name guards through the Go suite, including
   `internal/app/naming_test.go`; expand only from a repository-approved list.
 - `git diff --check` during implementation review.
@@ -580,6 +618,11 @@ Repository-required checks:
 
 Local validation on Windows:
 
+- 2026-12-27 setup release: `goreleaser check` and a local snapshot with
+  GoReleaser 2.17.1 passed. The checksum file listed both programs and both
+  scripts. The inventory, staging and snapshot checks of the workflow accepted
+  these seven files and refused a missing checksum entry, a changed script, a
+  missing script and an extra file. This is not hosted proof.
 - 2026-08-15 binary-installer follow-up: `codegraph sync .` passed before
   implementation inspection; the index was already up to date.
 - 2026-08-15 binary-installer follow-up: test-first red proof observed:

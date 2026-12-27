@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/chiendao1808/atlassian-mcp/internal/auth"
 	"github.com/chiendao1808/atlassian-mcp/internal/observability"
+	"github.com/chiendao1808/atlassian-mcp/internal/transport"
 )
 
 type Client struct {
@@ -185,6 +187,9 @@ func (c *Client) do(ctx context.Context, authenticator RequestAuthenticator, met
 	authenticator.Apply(req)
 	res, err := c.httpClient.Do(req)
 	if err != nil {
+		if errors.Is(err, transport.ErrCrossOriginRedirect) {
+			return &HTTPError{Code: "UPSTREAM_UNREACHABLE", Message: transport.RedirectMessage}
+		}
 		return &HTTPError{Code: "UPSTREAM_UNREACHABLE", Message: "Jira request failed"}
 	}
 	defer res.Body.Close()

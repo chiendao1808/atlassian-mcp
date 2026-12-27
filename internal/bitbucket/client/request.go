@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/chiendao1808/atlassian-mcp/internal/transport"
 )
 
 type RawResponse struct {
@@ -109,6 +112,9 @@ func (c *Client) once(ctx context.Context, method string, endpoint Endpoint, que
 	}
 	res, err := c.httpClient.Do(req)
 	if err != nil {
+		if errors.Is(err, transport.ErrCrossOriginRedirect) {
+			return nil, false, &HTTPError{Code: "UPSTREAM_UNREACHABLE", Message: transport.RedirectMessage}
+		}
 		if ctx.Err() != nil {
 			return nil, false, &HTTPError{Code: "UPSTREAM_TIMEOUT", Message: "Bitbucket request timed out or was cancelled"}
 		}

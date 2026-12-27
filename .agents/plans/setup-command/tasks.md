@@ -1,0 +1,23 @@
+# Setup delivery checklist
+
+Screens approved. Await [spec](spec.md) and [plan](implementation-plan.md) approval including the three dependencies. Requirement trace follows each change or [verification](verification-plan.md) reference. Finish each unit before the next. Production and PRE units have disjoint scopes; final TESTING may extend tester-owned PRE artifacts.
+
+```json
+{"planning_trace_version":1,"tasks":[
+ {"id":"TASK-001","state":"PRE_IMPLEMENT_TESTING","role":"tester","dependencies":[],"paths":["cmd/atlassian-mcp/main_test.go","internal/transport/http_client_test.go"],"change_refs":[],"verification_refs":[],"pre_obligation_refs":["PRE-O-001","PRE-O-002","PRE-O-003"]},
+ {"id":"TASK-002","state":"PRE_IMPLEMENT_TESTING","role":"tester","dependencies":["TASK-001"],"paths":["tests/install_test.sh","tests/install-from-remote_test.sh"],"change_refs":[],"verification_refs":[],"pre_obligation_refs":["PRE-O-004","PRE-O-005"]},
+ {"id":"TASK-003","state":"PRE_IMPLEMENT_TESTING","role":"tester","dependencies":["TASK-002"],"paths":["tests/install.Tests.ps1","tests/install-from-remote.Tests.ps1"],"change_refs":[],"verification_refs":[],"pre_obligation_refs":["PRE-O-006","PRE-O-007","PRE-O-008"]},
+ {"id":"TASK-004","state":"IMPLEMENTATION","role":"implementer","dependencies":["TASK-003"],"paths":["internal/transport/http_client.go","internal/jira/client/client.go","internal/confluence/client/client.go","internal/bitbucket/client/request.go","internal/jira/module.go","internal/config/file.go"],"change_refs":["CHG-001","CHG-002"],"verification_refs":[],"pre_obligation_refs":[]},
+ {"id":"TASK-005","state":"IMPLEMENTATION","role":"implementer","dependencies":["TASK-004"],"paths":["cmd/atlassian-mcp/main.go","go.mod","go.sum","internal/setup/setup.go","internal/setup/probe.go","internal/setup/terminal.go","internal/setup/platform_linux.go","internal/setup/platform_windows.go","internal/setup/store.go","internal/setup/store_linux.go","internal/setup/store_windows.go","internal/setup/registration/agents.go","internal/setup/registration/json.go","internal/setup/registration/codex.go"],"change_refs":["CHG-003","CHG-004","CHG-005"],"verification_refs":[],"pre_obligation_refs":[]},
+ {"id":"TASK-006","state":"IMPLEMENTATION","role":"implementer","dependencies":["TASK-005"],"paths":["scripts/install.ps1","scripts/install.sh","scripts/install-from-remote.ps1","scripts/install-from-remote.sh",".goreleaser.yaml",".github/workflows/release.yml","README.md","docs/security.md","docs/architecture.md","docs/claude-code.md","docs/codex.md","docs/cursor.md","docs/kiro.md","docs/omp.md","docs/decisions/README.md","docs/specs/SPECS.md","docs/plans/active/release-amd64-artifacts.md","docs/decisions/0008-file-config-and-setup.md"],"change_refs":["CHG-006","CHG-007","CHG-008","CHG-009"],"verification_refs":[],"pre_obligation_refs":[]},
+ {"id":"TASK-007","state":"TESTING","role":"tester","dependencies":["TASK-006"],"paths":["cmd/atlassian-mcp/main_test.go","internal/transport/http_client_test.go","internal/setup/setup_test.go","internal/setup/platform_linux_test.go","internal/setup/platform_windows_test.go","internal/setup/registration/agents_test.go","tests/install_test.sh","tests/install-from-remote_test.sh","tests/install.Tests.ps1","tests/install-from-remote.Tests.ps1"],"change_refs":[],"verification_refs":["VP-001","VP-002","VP-003","VP-004","VP-005","VP-006","VP-007","VP-008","VP-009","VP-010","VP-011"],"pre_obligation_refs":[]}
+]}
+```
+
+- [ ] **TASK-001** — Baseline isolated CLI/stdio, synthetic terminal scenarios and origin boundaries. Keep missing capability distinct from environmental failures.
+- [ ] **TASK-002** — Capture Bash bootstrap and transition behavior with fake downloads, legacy selector and guide inspection.
+- [ ] **TASK-003** — Prove Windows isolation before launching anything. Baseline PowerShell, lock/update, release inventory and quality requirements. Close PRE only on the full fresh aggregate.
+- [ ] **TASK-004** — Add the shared guard, safe wrapper handling and v1 source. Compile with existing consumers; no partial setup advertisement.
+- [ ] **TASK-005** — Wire selected source, setup, probes, private storage and registrations together. Compile both targets with approved dependencies; no test ownership.
+- [ ] **TASK-006** — Deliver scripts, exact release gates, ADR and guides. Preserve the PowerShell host on pipeline failure. Supply compile and script syntax evidence; flag anonymous access for release.
+- [ ] **TASK-007** — Complete native/injected cases and selected POST checks against the actual delivery. Report evidence gaps separately from user-owned live checks. Do not waive a missing automated gate.

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/chiendao1808/atlassian-mcp/internal/auth"
 	"github.com/chiendao1808/atlassian-mcp/internal/observability"
+	"github.com/chiendao1808/atlassian-mcp/internal/transport"
 )
 
 // Client performs bounded, GET-only Confluence REST API requests.
@@ -59,6 +61,9 @@ func (c *Client) GetJSON(ctx context.Context, cred auth.Credential, apiPath stri
 	req.Header.Set("Accept", "application/json")
 	res, err := c.httpClient.Do(req)
 	if err != nil {
+		if errors.Is(err, transport.ErrCrossOriginRedirect) {
+			return &HTTPError{Code: "UPSTREAM_UNREACHABLE", Message: transport.RedirectMessage}
+		}
 		return &HTTPError{Code: "UPSTREAM_UNREACHABLE", Message: "Confluence request failed"}
 	}
 	defer res.Body.Close()

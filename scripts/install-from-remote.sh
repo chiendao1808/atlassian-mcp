@@ -372,6 +372,33 @@ codex_env_lines() {
   fi
 }
 
+# Prints a Codex config without the installer-managed block.
+unmanaged_codex_lines() {
+  awk "/# BEGIN ${MARKER}/{skip=1; next} /# END ${MARKER}/{skip=0; next} !skip{print}" "$1"
+}
+
+# "atlassian-mcp setup" writes the atlassian table without a marker. A second table, or any table
+# next to an inline mcp_servers value, would make the whole file invalid, so stop before any write.
+# Quotes and spaces do not matter in TOML names.
+require_no_unmanaged_codex_table() {
+  local path="$1"
+  local conflict
+  [[ -f "$path" ]] || return 0
+  conflict="$(unmanaged_codex_lines "$path" | awk '
+    { gsub(/["\047 \t]/, "") }
+    /^\[mcp_servers\.atlassian[].]/ { entry = 1 }
+    /^\[/ { table = $0; next }
+    table == "" && /^mcp_servers=/ { inline = 1 }
+    table == "" && /^mcp_servers\.atlassian[.=]/ { entry = 1 }
+    table ~ /^\[mcp_servers\]/ && /^atlassian[.=]/ { entry = 1 }
+    END { if (inline) print "inline"; else if (entry) print "entry" }')" ||
+    die "could not read existing config at $path"
+  case "$conflict" in
+    inline) die "$path gives mcp_servers an inline value, so no server can be added; change it to [mcp_servers.NAME] tables, then run: atlassian-mcp setup" ;;
+    entry) die "$path already has an atlassian entry that this installer did not create; to change it, run: atlassian-mcp setup" ;;
+  esac
+}
+
 # Replaces only the installer-managed Codex block, preserving unrelated TOML around it. Command is
 # always the built binary, not the wrapper -- see codex_env_lines for why Codex needs resolved
 # values written directly into its config instead of relying on the wrapper's runtime indirection.
@@ -383,7 +410,7 @@ managed_codex_config() {
   local body
   body="$(mktemp)" || return 1
   if [[ -f "$path" ]]; then
-    if ! awk "/# BEGIN ${MARKER}/{skip=1; next} /# END ${MARKER}/{skip=0; next} !skip{print}" "$path" >"$body"; then
+    if ! unmanaged_codex_lines "$path" >"$body"; then
       rm -f "$body"
       die "could not read existing config at $path"
     fi
@@ -644,6 +671,11 @@ dry_run="no"
 replace="no"
 non_interactive="no"
 
+cat >&2 <<'NOTICE'
+This installer is deprecated and will be removed in a later release.
+Use the new one: https://github.com/chiendao1808/atlassian-mcp/releases/latest
+NOTICE
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --release-tag) release_tag="${2:-}"; shift 2 ;;
@@ -747,6 +779,10 @@ fi
 if [[ "$dry_run" == "yes" ]]; then
   echo "dry-run: validated installer arguments"
   exit 0
+fi
+if [[ "$select_codex" == "yes" ]]; then
+  config_paths
+  require_no_unmanaged_codex_table "$codex_config"
 fi
 
 release_platform() {

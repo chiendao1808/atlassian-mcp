@@ -15,3 +15,5 @@ documents here as real choices are accepted, then index them in this file.
 - [0004: Jira Credential Env Fallback](0004-jira-credential-env-fallback.md)
 - [0005: Automatic Jira Authentication On Startup](0005-jira-auto-authenticate-on-startup.md)
 - [0006: Shared Basic Auth Primitives With Separate Confluence Session](0006-shared-basic-auth-confluence-session.md)
+- [0007: Jira Version Selection and 10.7 Access-Token Authentication](0007-jira-version-and-pat.md)
+- [0008: Settings File, Setup Command and Installer Transition](0008-file-config-and-setup.md)

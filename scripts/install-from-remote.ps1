@@ -398,6 +398,48 @@ function Set-PersistedConfigEnv($EnvVars) {
     Broadcast-EnvironmentChange
 }
 
+# Returns the lines of a Codex config without the installer-managed block.
+function Get-UnmanagedCodexLines($Path) {
+    $skip = $false
+    foreach ($line in Get-Content -LiteralPath $Path) {
+        if ($line -eq "# BEGIN $Marker") {
+            $skip = $true
+            continue
+        }
+        if ($line -eq "# END $Marker") {
+            $skip = $false
+            continue
+        }
+        if (-not $skip) {
+            $line
+        }
+    }
+}
+
+# "atlassian-mcp setup" writes the atlassian table without a marker. A second table, or any table
+# next to an inline mcp_servers value, would make the whole file invalid, so stop before any write.
+# Quotes and spaces do not matter in TOML names.
+function Assert-NoUnmanagedCodexTable($Path) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        return
+    }
+    $table = ''
+    foreach ($line in Get-UnmanagedCodexLines $Path) {
+        $text = $line -replace '["''\s]', ''
+        if ($table -eq '' -and $text -cmatch '^mcp_servers=') {
+            Die "$Path gives mcp_servers an inline value, so no server can be added; change it to [mcp_servers.NAME] tables, then run: atlassian-mcp setup"
+        }
+        if ($text -cmatch '^\[mcp_servers\.atlassian[\].]' -or
+            ($table -eq '' -and $text -cmatch '^mcp_servers\.atlassian[.=]') -or
+            ($table -cmatch '^\[mcp_servers\]' -and $text -cmatch '^atlassian[.=]')) {
+            Die "$Path already has an atlassian entry that this installer did not create; to change it, run: atlassian-mcp setup"
+        }
+        if ($text.StartsWith('[')) {
+            $table = $text
+        }
+    }
+}
+
 # Produces Codex TOML with only the installer-managed block replaced. EnvVars is written as an
 # explicit [mcp_servers.atlassian.env] table -- required because Codex's MCP launcher does not
 # pass its own ambient environment through to spawned stdio servers (see Get-ResolvedConfigEnv).
@@ -408,20 +450,7 @@ function Set-PersistedConfigEnv($EnvVars) {
 function New-CodexConfig($Path, $Command, $EnvVars) {
     $body = @()
     if (Test-Path -LiteralPath $Path -PathType Leaf) {
-        $skip = $false
-        foreach ($line in Get-Content -LiteralPath $Path) {
-            if ($line -eq "# BEGIN $Marker") {
-                $skip = $true
-                continue
-            }
-            if ($line -eq "# END $Marker") {
-                $skip = $false
-                continue
-            }
-            if (-not $skip) {
-                $body += $line
-            }
-        }
+        $body += @(Get-UnmanagedCodexLines $Path)
     }
     $body += "# BEGIN $Marker"
     $body += '[mcp_servers.atlassian]'
@@ -926,6 +955,10 @@ function Cleanup-Download {
     }
 }
 
+# Not Write-Error or Write-Warning: the notice must reach stderr and must not stop the installer.
+[Console]::Error.WriteLine('This installer is deprecated and will be removed in a later release.')
+[Console]::Error.WriteLine('Use the new one: https://github.com/chiendao1808/atlassian-mcp/releases/latest')
+
 try {
     # .NET file APIs use the process directory, which can differ from PowerShell's location.
     # Resolve before deriving paths; the requested directories need not exist yet.
@@ -1009,6 +1042,9 @@ try {
     if ($DryRun) {
         Write-Host 'dry-run: validated installer arguments'
         exit 0
+    }
+    if ($Script:SelectCodex) {
+        Assert-NoUnmanagedCodexTable (Get-ConfigPaths).Codex
     }
 
     if (-not [string]::IsNullOrEmpty($Binary)) {

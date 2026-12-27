@@ -75,7 +75,12 @@ func (m *Module) AutoAuthenticate(ctx context.Context, stderr io.Writer) {
 	if m.v10Svc != nil {
 		result := m.v10Svc.Authenticate(ctx, v10_7.AuthenticateInput{})
 		if !result.Success {
-			fmt.Fprintln(stderr, "jira: automatic authentication using JIRA_ACCESS_TOKEN failed")
+			warning := "jira: automatic authentication using JIRA_ACCESS_TOKEN failed"
+			// Only this fixed message is safe to add; other failure text stays out of the log.
+			if result.Error != nil && result.Error.Message == transport.RedirectMessage {
+				warning += ": " + transport.RedirectMessage
+			}
+			fmt.Fprintln(stderr, warning)
 		}
 		return
 	}

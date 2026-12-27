@@ -12,14 +12,14 @@ Repository web URL:
 https://github.com/chiendao1808/atlassian-mcp
 ```
 
-Installer paths in that repository:
+Installers for users are release files with fixed names:
 
 ```text
-scripts/install-from-remote.sh
-scripts/install-from-remote.ps1
+https://github.com/chiendao1808/atlassian-mcp/releases/latest/download/install.ps1
+https://github.com/chiendao1808/atlassian-mcp/releases/latest/download/install.sh
 ```
 
-Canonical raw installer URL patterns:
+The deprecated installers stay at these addresses for one transition release, see [ADR-0008](../decisions/0008-file-config-and-setup.md):
 
 ```text
 https://raw.githubusercontent.com/chiendao1808/atlassian-mcp/<ref>/scripts/install-from-remote.sh
@@ -28,17 +28,15 @@ https://raw.githubusercontent.com/chiendao1808/atlassian-mcp/<ref>/scripts/insta
 
 Rules:
 
-- Use `https://github.com/chiendao1808/atlassian-mcp.git` as the default source repository in installer examples.
-- `<ref>` must resolve to a branch, release tag, or commit SHA containing both installer files.
-- Production examples should use a release tag or full commit SHA rather than `main`.
-- This URL identifies the repository containing the MCP source; it is not the Bitbucket Server endpoint.
+- `<ref>` must resolve to a branch, release tag, or commit SHA containing both deprecated installer files.
+- These URLs identify the repository containing the MCP source; they are not the Bitbucket Server endpoint.
 - Bitbucket Server settings continue to use explicit names such as `BITBUCKET_BASE_URL`, `BITBUCKET_PROJECT_KEY`, and `BITBUCKET_BEARER_TOKEN`.
 
 ---
 
 # Atlassian MCP Server Implementation Plan
 
-> **For agentic workers:** Implement task-by-task with test-first development and an independent review gate after every task. This document is a planning artifact only; it intentionally contains no backward-compatibility work for names that were never released.
+> **For agentic workers:** Implement task-by-task with test-first development and an independent review gate after every task. This document intentionally contains no backward-compatibility work for names that were never released. The implementation tasks in Section 13 are historical; ADR-0008 and the README describe the current installation.
 
 **Goal:** Build one Go MCP stdio binary named `atlassian-mcp` that exposes independent Bitbucket Server 5.10.2 and Jira Server 6.4.14 modules, including 27 Bitbucket repository/commit/pull-request tools and Jira issue authentication, read, comment, field update, and transition tools.
 
@@ -59,16 +57,18 @@ This is the pre-implementation plan. Only the final names below are valid. There
 | Go command | `cmd/atlassian-mcp` |
 | Binary | `atlassian-mcp` / `atlassian-mcp.exe` |
 | MCP server registration name | `atlassian` |
-| Unix wrapper | `atlassian-mcp-run` |
-| Windows wrapper | `atlassian-mcp-run.ps1` |
-| Bash installer | `scripts/install-from-remote.sh` at repository root |
-| PowerShell installer | `scripts/install-from-remote.ps1` at repository root |
-| Bash installer test | `tests/install-from-remote_test.sh` |
-| PowerShell installer test | `tests/install-from-remote.Tests.ps1` |
+| Unix wrapper | `atlassian-mcp-run`, written only by the deprecated Bash installer |
+| Setup command | `atlassian-mcp setup` |
+| Settings file | `~/.atlassian-mcp/credentials.json` |
+| Bash installer | `scripts/install.sh`, release file `install.sh` |
+| PowerShell installer | `scripts/install.ps1`, release file `install.ps1` |
+| Bash installer test | `tests/install_test.sh` |
+| PowerShell installer test | `tests/install.Tests.ps1` |
+| Deprecated installers | `scripts/install-from-remote.sh`, `scripts/install-from-remote.ps1` and their tests |
 
-### 1.2 No compatibility surface
+### 1.2 Compatibility surface
 
-Because implementation has not started, the first release supports only the final names in this document. Do not add aliases, compatibility wrappers, migration flags, deprecated parameter spellings, or alternate binary/script names.
+Only the final names in this document are supported. The one exception is the pair of deprecated installers: all their options keep working in the first release with `atlassian-mcp setup`, each run prints a notice on `stderr`, and the next release removes them. They stop before any write when a Codex file already has an `atlassian` entry that they did not create, or gives `mcp_servers` an inline value.
 
 ### 1.3 Source repository terminology
 
@@ -96,7 +96,8 @@ The repository containing the `atlassian-mcp` source can be hosted on GitHub, Gi
 - Jira issue read, comment, generic field update, and transition tools using `issueIdOrKey`.
 - Optional read-back after Jira mutation.
 - Shared TLS verification policy with module-specific CA files.
-- Installers for Linux/macOS and Windows that build from any Git remote and configure Claude Code, Codex, both, or neither.
+- Installers for Linux amd64 and Windows amd64 that verify and install a release program, and `atlassian-mcp setup`, which signs in and configures Claude Code, Codex, Cursor, Kiro and OMP.
+- One settings source for each process: environment variables or one settings file.
 - Jira-only, Bitbucket-only, and combined installation/runtime modes.
 - Module-level startup isolation.
 - Tool documentation, contract tests, smoke tests, release packaging, checksums, and security documentation.
@@ -105,14 +106,13 @@ The repository containing the `atlassian-mcp` source can be hosted on GitHub, Gi
 
 - Jira Cloud API tokens or Atlassian Account IDs.
 - Cookie authentication, OAuth 1.0a, or Trusted Applications for Jira.
-- Persistent Jira credential storage.
+- Encrypted credential storage or an operating system keychain.
 - A `jira_logout` tool.
 - Dynamic removal or addition of Jira tools after authentication.
 - Automatic Jira field discovery or normalization.
 - Automatic conversion of display names to `customfield_*` identifiers.
 - Automatic inference of required transition-screen fields.
 - Jira issue creation, deletion, attachment, watcher, worklog, link, or search tools in this phase.
-- Legacy installer/binary aliases.
 - Atomic multi-file Bitbucket commits through the Core REST API.
 
 ---
@@ -131,12 +131,12 @@ The repository containing the `atlassian-mcp` source can be hosted on GitHub, Gi
 
 ### 3.2 Module startup rules
 
-1. The application parses shared settings first.
+1. The application selects one settings source (Section 4.5) and parses shared settings first. An unusable settings file or an invalid shared setting stops the process.
 2. Each module validates only its own static configuration.
 3. A module configuration error must not terminate another module.
 4. Startup must not make a network request to Jira or Bitbucket solely to decide whether tools are registered.
 5. Jira tools are registered when `JIRA_BASE_URL` and Jira TLS/CA configuration are statically valid.
-6. Jira network reachability and credentials are checked only by `jira_authenticate`'s logic. When `JIRA_USERNAME`/`JIRA_PASSWORD` are both already present in the environment, that logic also runs once automatically in the background right after startup (ADR-0005), without blocking the stdio transport or affecting tool registration; it is a no-op, with no network call, when either variable is absent.
+6. Jira network reachability and credentials are checked only by `jira_authenticate`'s logic. When the selected source has both a Jira user name and password, that logic also runs once automatically in the background right after startup (ADR-0005), without blocking the stdio transport or affecting tool registration; it is a no-op, with no network call, when either value is absent.
 7. Bitbucket startup behavior remains consistent with the existing Bitbucket plan, except that a Bitbucket configuration failure is isolated to that module.
 8. Warnings go to `stderr`; `stdout` remains valid MCP protocol traffic only.
 
@@ -212,6 +212,18 @@ The following Jira credential variables must not exist in the implementation or 
 
 No credential, Authorization header, Basic Auth encoding, token, password, issue content, diff content, or file content may appear in the warning.
 
+### 4.5 Settings source
+
+- Without `--config`, the process reads only the variables above and never opens a settings file.
+- With `--config PATH`, every variable name above is answered from that file only, also for authenticate calls without input. A missing value is never taken from the environment.
+- The program expands a leading `~/` itself.
+- `docs/architecture.md` lists the file fields. Unknown, repeated, `null` or mistyped fields and other versions stop the process. A bad module value disables only that module.
+- Only `atlassian-mcp setup` writes the file. Only the current user may read it.
+
+### 4.6 Redirects
+
+All clients refuse a redirect that changes the scheme, host or effective port, before the next request. Redirects within the same origin follow the limit of the Go client. The error asks for the final base URL and contains no address. A mutation is not repeated.
+
 ---
 
 ## 5. Repository structure
@@ -228,8 +240,11 @@ atlassian-mcp/
 │   │   ├── module_registry.go
 │   │   └── module_registry_test.go
 │   ├── config/
+│   │   ├── file.go
 │   │   ├── shared.go
 │   │   └── shared_test.go
+│   ├── setup/
+│   │   └── registration/
 │   ├── transport/
 │   │   ├── http_client.go
 │   │   ├── tls.go
@@ -315,6 +330,8 @@ atlassian-mcp/
 │           ├── transition_issue.go
 │           └── transition_issue_test.go
 ├── scripts/
+│   ├── install.sh
+│   ├── install.ps1
 │   ├── install-from-remote.sh
 │   ├── install-from-remote.ps1
 │   ├── verify-mcp.sh
@@ -329,6 +346,8 @@ atlassian-mcp/
 │   │   ├── bitbucket_commit_file_test.go
 │   │   ├── bitbucket_pull_request_read_test.go
 │   │   └── bitbucket_pull_request_mutation_test.go
+│   ├── install_test.sh
+│   ├── install.Tests.ps1
 │   ├── install-from-remote_test.sh
 │   └── install-from-remote.Tests.ps1
 ├── docs/
@@ -449,6 +468,9 @@ Input schema:
 | `username` | string | No -- falls back to `JIRA_USERNAME` (ADR-0004) | Non-empty after trim once resolved; preserve exact value for Basic Auth |
 | `password` | string | No -- falls back to `JIRA_PASSWORD` (ADR-0004) | Non-empty once resolved; never trim or normalize password |
 
+In Section 7, `JIRA_USERNAME` and `JIRA_PASSWORD` mean the values of the selected settings
+source (Section 4.5): the environment, or the file given with `--config`.
+
 At least one source -- explicit tool input or the corresponding environment variable --
 must supply each of `username` and `password`; otherwise the call fails validation
 before any Jira request. Explicit tool input always takes precedence over the
@@ -474,7 +496,7 @@ The password property must be documented as sensitive. The MCP server cannot gua
 - The store supports concurrent reads by Jira tools and atomic replacement by authentication.
 - Re-authentication failure leaves the previous active credential unchanged.
 - Re-authentication success replaces both username and password as one unit.
-- No credential is written to disk, environment, crash dump output, logs, metrics, traces, or MCP results by application code.
+- The server writes no credential to disk, environment, crash dump output, logs, metrics, traces, or MCP results. Only `atlassian-mcp setup` saves credentials, in the private settings file (ADR-0008).
 - Credential lifetime ends when the MCP process exits.
 - There is no logout tool in this phase.
 
@@ -484,7 +506,7 @@ When Jira static configuration is valid, all registered Jira tools are available
 
 ### 7.5 Automatic authentication on startup
 
-When `JIRA_USERNAME` and `JIRA_PASSWORD` are both present in the environment at startup, the server runs the same authentication flow from Section 7.2 once automatically, in the background, without an explicit `jira_authenticate` call (ADR-0005). This does not block the stdio transport from serving `initialize`, and does not affect whether tools are registered. A tool call that arrives before the background attempt finishes still returns `JIRA_NOT_AUTHENTICATED`. A failed automatic attempt is logged to `stderr` and otherwise has the same effect as a failed explicit `jira_authenticate` call: the previously active credential (if any) is preserved, and the module keeps returning `JIRA_NOT_AUTHENTICATED` until a successful authentication.
+When `JIRA_USERNAME` and `JIRA_PASSWORD` are both present in the selected source at startup, the server runs the same authentication flow from Section 7.2 once automatically, in the background, without an explicit `jira_authenticate` call (ADR-0005). This does not block the stdio transport from serving `initialize`, and does not affect whether tools are registered. A tool call that arrives before the background attempt finishes still returns `JIRA_NOT_AUTHENTICATED`. A failed automatic attempt is logged to `stderr` and otherwise has the same effect as a failed explicit `jira_authenticate` call: the previously active credential (if any) is preserved, and the module keeps returning `JIRA_NOT_AUTHENTICATED` until a successful authentication.
 
 ---
 
@@ -685,7 +707,7 @@ The endpoint-level authority for the Bitbucket module is [`bitbucket-tool-implem
 ### 10.1 Source hierarchy and stop condition
 
 1. Official Bitbucket Server 5.10.2 REST resource.
-2. The bundled reference, including its stable [Bitbucket MCP tool anchor index](../references/jira-6.4.14_bitbucket-5.10.2-rest-api-reference.md#20-bitbucket-mcp-tool-anchor-index).
+2. The bundled reference, [sections 13 to 17](jira-6.4.14_bitbucket-5.10.2-rest-api-reference.md#13-bitbucket--project--repository).
 3. MCP restrictions and safety decisions in the implementation guide.
 4. Sanitized real-host contract evidence when the published reference is incomplete.
 
@@ -757,6 +779,8 @@ The registry is complete only when every tool has:
 - a sanitized real-host fixture wherever the implementation guide declares a staging gate.
 
 ## 11. Installer interface: provider-neutral source repository
+
+This section is the original plan for the deprecated installers. `install.sh` has one option, `--release-tag TAG`, and `install.ps1` has `-ReleaseTag TAG`. All other settings belong to `atlassian-mcp setup`.
 
 ### 11.1 Bash installer final interface
 
@@ -887,6 +911,8 @@ Documentation must state that `jira_authenticate` passes credentials through an 
 ---
 
 ## 13. Detailed implementation tasks
+
+These are the original tasks. Tasks 21 to 24 describe the deprecated installers. ADR-0008 replaces their rules on credential storage, installer names and piping the PowerShell installer into `iex`.
 
 The 27 tasks below are self-contained. Each task ends with unit/contract tests, documentation updates for its behavior, and a focused commit. Do not combine independent tasks into one large change.
 
@@ -1541,34 +1567,27 @@ The 27 tasks below are self-contained. Each task ends with unit/contract tests, 
 
 ### Installer repository placement contract
 
-The final installer files must be committed in `https://github.com/chiendao1808/atlassian-mcp.git` at these exact repository-root paths:
-
 ```text
 <repository-root>/
 ├── scripts/
-│   ├── install-from-remote.sh
-│   └── install-from-remote.ps1
+│   ├── install.sh
+│   ├── install.ps1
+│   ├── install-from-remote.sh      (deprecated)
+│   └── install-from-remote.ps1     (deprecated)
 └── tests/
+    ├── install_test.sh
+    ├── install.Tests.ps1
     ├── install-from-remote_test.sh
     └── install-from-remote.Tests.ps1
 ```
 
 Rules:
 
-- `/scripts` means the `scripts` directory directly below the Git repository root.
-- The installers must be committed in normal branches and release tags so they can be fetched by raw-file URL.
-- The installer filenames and paths are stable public bootstrap contracts.
-- The `<ref>` segment may be a branch, release tag, or full commit SHA.
-- Production documentation should prefer an immutable release tag or commit SHA; `main` is only a development convenience.
-- The installer may be downloaded from GitHub while `--source-repo-url` / `-SourceRepoUrl` remains provider-neutral and can point to GitHub, GitLab, Bitbucket, or another Git remote.
+- Every release contains `install.sh` and `install.ps1` unchanged, with these exact names and with entries in the checksum file.
+- `install.ps1` must work with `irm <url> | iex` in Windows PowerShell 5.1 and must not close the user's window.
+- The installers resolve the latest release once, take the program and the checksum file from that tag, and check the hash before they run `--help` on the program.
+- The paths of the deprecated installers stay stable for the transition release.
 - No Jira username/password or Bitbucket token may appear in a raw URL, query string, installer argument, or committed repository file.
-
-Canonical GitHub raw URLs:
-
-```text
-https://raw.githubusercontent.com/chiendao1808/atlassian-mcp/<ref>/scripts/install-from-remote.sh
-https://raw.githubusercontent.com/chiendao1808/atlassian-mcp/<ref>/scripts/install-from-remote.ps1
-```
 
 ### Task 21 — Bash installer replacement
 
@@ -1763,13 +1782,17 @@ https://raw.githubusercontent.com/chiendao1808/atlassian-mcp/<ref>/scripts/insta
 | Unit | Shared/module config, URL construction, Jira session store, Bitbucket pagination/version helpers, validators, redaction, truncation, refresh result composition |
 | HTTP contract | Exact Jira and all 27 Bitbucket tool method/path/query/header/body/status parsing against request-recording mock servers |
 | MCP protocol | Tool list, schema, annotations, stdio framing, structured results |
-| Installer | Parameter parsing, source checkout, generated configs, rollback, idempotency |
+| Installer | Download and checksum refusal, capability check, locked program, update without setup, PowerShell session survival; deprecated installers until removal |
+| Setup | Dialogue, masked input, private storage, agent registration, all with isolated homes and local servers |
 | Internal staging smoke | Real Jira 6.4.14 and Bitbucket 5.10.2 compatibility |
 
 ### 14.2 Mandatory security invariants
 
-- Password sentinel never appears outside the transient authentication input object and outbound Basic Auth operation.
-- Bitbucket token sentinel never appears in generated agent configuration or logs.
+- Password sentinel never appears outside the transient authentication input object, the outbound Basic Auth operation and the private settings file.
+- No credential appears in an agent entry written by setup, in setup output or in logs. The deprecated installers still write credentials to the Codex file.
+- The settings file is readable by the current user only, checked before a credential is written and after the file is saved.
+- With `--config`, environment credentials are never used. Without it, the settings file is never opened.
+- A redirect to another scheme, host or port gets no request.
 - Authorization headers never appear in errors.
 - No diagnostic bytes appear on stdout.
 - Failed Jira authentication never destroys a valid active credential.
@@ -1865,116 +1888,31 @@ The response reports candidate authentication failure. It must not claim that th
 
 ## 17. Installer usage examples
 
-### 17.1 Bootstrap the Bash installer from GitHub
-
-Use a release tag or immutable commit SHA for production:
-
-```bash
-INSTALLER_REF='v1.0.0'
-INSTALLER_URL="https://raw.githubusercontent.com/chiendao1808/atlassian-mcp/${INSTALLER_REF}/scripts/install-from-remote.sh"
-
-curl -fsSL "$INSTALLER_URL" |
-  bash -s -- \
-    --source-repo-url https://github.com/chiendao1808/atlassian-mcp.git \
-    --source-ref "$INSTALLER_REF" \
-    --agents both \
-    --enable-jira \
-    --jira-base-url https://jira.internal.example.com/jira \
-    --atlassian-tls-verify false
-```
-
-The raw URL identifies where the installer is hosted. `--source-repo-url` identifies the remote repository to clone and build; the two repositories or providers may differ.
-
-### 17.2 Bootstrap the PowerShell installer from GitHub
-
 ```powershell
-$InstallerRef = 'v1.0.0'
-$InstallerUrl = "https://raw.githubusercontent.com/chiendao1808/atlassian-mcp/$InstallerRef/scripts/install-from-remote.ps1"
-$InstallerFile = Join-Path $env:TEMP 'install-from-remote.ps1'
-
-Invoke-WebRequest -Uri $InstallerUrl -OutFile $InstallerFile
-
-pwsh `
-  -NoProfile `
-  -File $InstallerFile `
-  -SourceRepoUrl 'https://github.com/chiendao1808/atlassian-mcp.git' `
-  -SourceRef $InstallerRef `
-  -Agents Both `
-  -EnableJira `
-  -JiraBaseUrl 'https://jira.internal.example.com/jira' `
-  -AtlassianTlsVerify false
+irm https://github.com/chiendao1808/atlassian-mcp/releases/latest/download/install.ps1 | iex
 ```
-
-Windows PowerShell 5.1 may use `powershell.exe -NoProfile -ExecutionPolicy Bypass -File $InstallerFile ...` according to organizational policy.
-
-### 17.3 Bash: combined mode from a generic remote
 
 ```bash
-export BITBUCKET_BEARER_TOKEN='***'
-
-./scripts/install-from-remote.sh \
-  --source-repo-url https://github.com/chiendao1808/atlassian-mcp.git \
-  --source-ref main \
-  --agents both \
-  --scope user \
-  --enable-jira \
-  --jira-base-url https://jira.internal.example.com/jira \
-  --enable-bitbucket \
-  --bitbucket-base-url https://bitbucket.internal.example.com/bitbucket \
-  --bitbucket-project-key PRJ \
-  --bitbucket-user-slug svc-atlassian-mcp \
-  --bitbucket-token-env BITBUCKET_BEARER_TOKEN \
-  --atlassian-tls-verify false \
-  --non-interactive
+curl -fsSL https://github.com/chiendao1808/atlassian-mcp/releases/latest/download/install.sh | bash
 ```
 
-### 17.4 Bash: Jira-only
-
-```bash
-./scripts/install-from-remote.sh \
-  --source-repo-url git@gitlab.internal:tools/atlassian-mcp.git \
-  --source-ref v1.0.0 \
-  --agents claude \
-  --enable-jira \
-  --jira-base-url https://jira.internal.example.com/jira \
-  --atlassian-tls-verify false
-```
-
-### 17.5 PowerShell: combined mode
-
-```powershell
-.\scripts\install-from-remote.ps1 `
-  -SourceRepoUrl 'ssh://git@git.internal/tools/atlassian-mcp.git' `
-  -SourceRef 'main' `
-  -Agents Both `
-  -Scope User `
-  -EnableJira `
-  -JiraBaseUrl 'https://jira.internal.example.com/jira' `
-  -EnableBitbucket `
-  -BitbucketBaseUrl 'https://bitbucket.internal.example.com/bitbucket' `
-  -BitbucketProjectKey 'PRJ' `
-  -BitbucketUserSlug 'svc-atlassian-mcp' `
-  -BitbucketTokenEnv 'BITBUCKET_BEARER_TOKEN' `
-  -AtlassianTlsVerify false `
-  -NonInteractive
-```
-
-No installer example includes Jira username/password.
+The [README](../../README.md#install) describes pinned releases, updates, CI and the deprecated installers. No example includes a real credential or server.
 
 ---
 
 ## 18. Definition of Done
 
 - [ ] Binary and MCP product name are `atlassian-mcp`; server registration name is `atlassian`.
-- [ ] Only `scripts/install-from-remote.sh` and `scripts/install-from-remote.ps1` are shipped, at those exact repository-root paths.
-- [ ] Root README contains raw GitHub bootstrap URLs with an explicit `<ref>` segment.
-- [ ] Only provider-neutral source repository parameters are documented and accepted.
+- [ ] Every release contains `install.sh` and `install.ps1`, and the checksum file covers both programs and both scripts.
+- [ ] Root README starts with the install command for each system through `releases/latest/download/`.
+- [ ] The deprecated installers work in the transition release and print their notice on `stderr`.
 - [ ] No superseded draft alias exists.
 - [ ] Jira and Bitbucket can run independently or together.
 - [ ] A module configuration failure cannot block another valid module.
 - [ ] `ATLASSIAN_TLS_VERIFY=false` is the only default TLS verification policy.
 - [ ] Jira and Bitbucket use separate optional CA files.
-- [ ] Jira credentials are accepted only by `jira_authenticate` and held only in process memory.
+- [ ] One process uses one settings source. The server holds credentials only in memory; only setup saves them, in the private settings file.
+- [ ] Setup and the redirect guard ship in the same release, with the redirect change in the release notes.
 - [ ] Authentication calls `serverInfo` then `myself` before atomic activation.
 - [ ] Failed re-authentication preserves the active credential.
 - [ ] All Jira tool definitions are registered after valid static configuration.
@@ -1994,6 +1932,7 @@ No installer example includes Jira username/password.
 - [ ] Internal Jira 6.4.14 and Bitbucket 5.10.2 staging smoke tests pass.
 - [ ] Claude Code and Codex installation and approval behavior are verified on organizational versions.
 - [ ] Release artifacts include checksums and SBOM.
+- [ ] Go tests pass on native Windows and Ubuntu runners.
 
 ---
 
@@ -2001,15 +1940,16 @@ No installer example includes Jira username/password.
 
 | Risk | Impact | Mitigation |
 |---|---|---|
-| Jira password appears in coding-agent history | High | Explicit warning, prompt approval, organizational logging policy review, no server-side persistence |
-| TLS verification defaults off | High | Startup warning, fixed configured hosts, easy opt-in verification, separate CA tests |
+| Jira password appears in coding-agent history | High | Explicit warning, saved or environment credentials instead of tool input, prompt approval, organizational logging policy review |
+| Credentials are saved as plain text | High | File readable by the current user only, checked before and after saving; warning before the first credential; no protection from programs of the same user |
+| A redirect sends credentials to another server | High | Refuse redirects that change scheme, host or port |
+| TLS verification defaults off | High | Startup warning, warning on every setup review, fixed configured hosts, easy opt-in verification, separate CA tests |
 | Jira 6.4.14 behavior differs from 6.4.13 REST reference examples | Medium | Contract tests against exact internal 6.4.14 host before release |
 | Generic Jira update payload can make broad changes | High | Write approval, exact passthrough, no silent normalization, clear tool description |
 | Transition names are duplicated | Medium | Exact match plus ambiguity error; prefer ID when known |
 | POST/PUT result is ambiguous after network failure | High | Conservative no-blind-retry mutation policy |
 | One module's config breaks the whole process | High | Per-module validation and registration isolation |
-| Installer source URL terminology is confused with Bitbucket target | Medium | Provider-neutral `source-*` names and explicit `bitbucket-*` target names |
-| Private Git remote credentials leak | High | Reject embedded HTTPS credentials; rely on SSH/credential helper |
+| The deprecated installer runs after setup | Medium | It refuses a Codex file with an entry that it did not create |
 | Old planning names reappear during implementation | Medium | Forbidden-name CI scan |
 
 ---
@@ -2029,6 +1969,7 @@ Implementation agents must use the bundled REST reference as the primary compati
 - Pull-request list/get/activities/commits/changes/diff/mergeability endpoints.
 - Pull-request create/comment/review participant and merge/decline/reopen endpoints.
 - Bitbucket cursor pagination through `nextPageStart` and PR optimistic locking through resource `version`.
+- Setup checks: Jira `myself`, Confluence `GET /rest/api/user/current` and Bitbucket `GET /rest/api/1.0/dashboard/pull-requests`.
 
 Where the reference says behavior may depend on patch/configuration, the implementation must add a real-host contract test rather than assume support.
 

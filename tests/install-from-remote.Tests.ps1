@@ -11,7 +11,8 @@ $TmpRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("atlassian-mcp-ps-instal
 # written or restored, and every installer launch uses a Process-scope copy of the installer.
 $IsolateUserEnv = $env:INSTALLER_TEST_ISOLATE_USER_ENV -eq '1'
 $TestFilter = [string]$env:INSTALLER_TEST_FILTER
-# These cases seed or assert real User variables themselves, so they run only without isolation (CI).
+# These cases seed or assert real User variables themselves, so they run only without isolation.
+# Safe local runs and CI both use isolation, which runs their isolated equivalents instead.
 $UserEnvTests = @(
     'Test-JiraVersionAndAccessTokenPersistedConfig',
     'Test-JiraVersionAndAccessTokenValidation',
@@ -115,14 +116,14 @@ function Assert-NotContains($Path, $Text) {
     if (-not (Test-Path -LiteralPath $Path)) {
         return
     }
-    $content = Get-Content -LiteralPath $Path -Raw
+    $content = "$(Get-Content -LiteralPath $Path -Raw)"
     if ($content.IndexOf($Text, [System.StringComparison]::Ordinal) -ge 0) {
         Fail "unexpected '$Text' in $Path"
     }
 }
 
 function Assert-Count($Path, $Text, $Want) {
-    $content = Get-Content -LiteralPath $Path -Raw
+    $content = "$(Get-Content -LiteralPath $Path -Raw)"
     $got = 0
     $index = 0
     while ($true) {
@@ -297,6 +298,13 @@ function Invoke-WebRequest {
 try {
     Invoke-Expression $InstallerCommand
     if (-not $?) { exit 1 }
+    # Under isolation the installer "persists" into this process; dump it for the parent to assert.
+    if ($env:FAKE_ENV_DUMP) {
+        [Environment]::GetEnvironmentVariables('Process').GetEnumerator() |
+            Where-Object { $_.Key -match '^(ATLASSIAN|JIRA|CONFLUENCE|BITBUCKET)_' } |
+            ForEach-Object { '{0}={1}' -f $_.Key, $_.Value } |
+            Set-Content -LiteralPath $env:FAKE_ENV_DUMP -Encoding ASCII
+    }
     exit 0
 } catch {
     Write-Error $_
@@ -760,6 +768,57 @@ function Test-RerunIsIdempotentConfigFailureRollsBackAndRestrictsAcls {
         $env:PSModuleAnalysisCachePath = $oldModuleAnalysisCache
     }
     Assert-Contains (Join-Path $rollbackDir 'project\.codex\config.toml') 'original config'
+}
+
+# A table next to an inline mcp_servers value makes the whole Codex file invalid, so the installer
+# stops before the download and any write. Every table form stays accepted.
+function Test-CodexInlineMcpServersValue {
+    $inline = @(
+        "mcp_servers = { atlassian = { command = `"docker`" } }`n",
+        "mcp_servers = { other = { command = `"x`" } }`n",
+        "  `"mcp_servers`"={}`n",
+        "'mcp_servers' = { other = { command = `"x`" } }`r`n",
+        "model = `"m`"`r`nmcp_servers = { other = { command = `"x`" } }`r`n",
+        "mcp_servers = { other = { command = `"x`" } }`n# BEGIN atlassian-mcp managed block`n[mcp_servers.atlassian]`ncommand = `"old`"`n# END atlassian-mcp managed block`n"
+    )
+    $tables = @(
+        "[mcp_servers]`n",
+        "[mcp_servers]`nother = { command = `"x`" }`n",
+        "[mcp_servers.other]`ncommand = `"x`"`n",
+        "mcp_servers.other = { command = `"x`" }`n",
+        "# mcp_servers = { other = {} }`n",
+        "[profiles.p]`nmcp_servers = { other = {} }`n"
+    )
+    $arguments = @('-EnableJira', '-JiraBaseUrl', 'https://jira.internal.example.com/jira')
+    for ($i = 0; $i -lt $inline.Count; $i++) {
+        $name = "codex-inline-$i"
+        $config = Join-Path $TmpRoot "$name\project\.codex\config.toml"
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $config) | Out-Null
+        [System.IO.File]::WriteAllText($config, $inline[$i])
+        $result = Invoke-InstallerCase $name (@('-Agents', 'Both') + $arguments)
+        if ($result.ExitCode -eq 0) { Fail "$name unexpectedly succeeded" }
+        # The error record wraps at the console width.
+        $message = $result.Output -replace '\s', ''
+        foreach ($want in @('gives mcp_servers an inline value', 'run: atlassian-mcp setup')) {
+            if (-not $message.Contains(($want -replace '\s', ''))) { Fail "$name lacks '$want': $($result.Output)" }
+        }
+        # The fakes log every download and every claude call.
+        if (Test-Path -LiteralPath $result.Log) { Fail "${name}: downloaded or called claude: $(Get-Content -LiteralPath $result.Log -Raw)" }
+        if (Test-Path -LiteralPath (Join-Path $result.CaseDir 'install\atlassian-mcp.exe')) { Fail "${name}: installed the program" }
+        if ([System.IO.File]::ReadAllText($config) -cne $inline[$i]) { Fail "${name}: changed the Codex file" }
+    }
+    for ($i = 0; $i -lt $tables.Count; $i++) {
+        $name = "codex-tables-$i"
+        $config = Join-Path $TmpRoot "$name\project\.codex\config.toml"
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $config) | Out-Null
+        [System.IO.File]::WriteAllText($config, $tables[$i])
+        Invoke-InstallerSuccess $name (@('-Agents', 'Codex') + $arguments) | Out-Null
+        Assert-Count $config '[mcp_servers.atlassian]' 1
+        $written = [System.IO.File]::ReadAllText($config) -replace "`r", ''
+        if (-not $written.StartsWith($tables[$i].TrimEnd("`n"), [System.StringComparison]::Ordinal)) {
+            Fail "${name}: other content changed: $written"
+        }
+    }
 }
 
 function Test-DryRunValidatesWithoutSideEffects {
@@ -1799,10 +1858,166 @@ function Test-FinalPathsAndReadmeBootstrapContract {
     if (Test-Path -LiteralPath (Join-Path $RepoRoot 'install-from-remote.ps1')) {
         Fail 'root PowerShell installer should not exist'
     }
-    Assert-Contains (Join-Path $RepoRoot 'README.md') 'https://raw.githubusercontent.com/chiendao1808/atlassian-mcp/${INSTALLER_REF}/scripts/install-from-remote.ps1'
-    Assert-Contains (Join-Path $RepoRoot 'README.md') '$INSTALLER_REF = ''main'''
-    Assert-Contains (Join-Path $RepoRoot 'README.md') '-ReleaseTag v1.0.4'
+    $readme = Get-Content -LiteralPath (Join-Path $RepoRoot 'README.md') -Raw
+    if ($readme -notmatch 'irm\s+[''"]?https://github\.com/chiendao1808/atlassian-mcp/releases/latest/download/install\.ps1[''"]?\s*\|\s*iex') {
+        Fail 'README.md does not install with irm .../releases/latest/download/install.ps1 | iex'
+    }
+    # One paragraph must say that redirects changing scheme, host or port are blocked.
+    $explained = @($readme -split '\r?\n\s*\r?\n' | Where-Object {
+        $_ -match '\bredirect' -and $_ -match '\bscheme\b' -and $_ -match '\bhost\b' -and $_ -match '\bport\b' -and
+        $_ -match '\b(block|reject|refus|stop|not follow)'
+    })
+    if ($explained.Count -eq 0) {
+        Fail 'README.md does not say that redirects changing scheme, host or port are blocked'
+    }
     Assert-NotContains (Join-Path $RepoRoot 'README.md') '-SourceRepoUrl'
+}
+
+# Runs the old installer with old arguments and separate streams. Always an isolated copy, so it
+# is safe with and without INSTALLER_TEST_ISOLATE_USER_ENV.
+function Test-LegacyInstallWarnsDeprecationOnStderr {
+    $caseDir = Join-Path $TmpRoot 'legacy-deprecation'
+    New-Item -ItemType Directory -Force -Path (Join-Path $caseDir 'home'), (Join-Path $caseDir 'install'), (Join-Path $caseDir 'project') | Out-Null
+    $copy = Join-Path $caseDir 'install-from-remote.ps1'
+    New-IsolatedInstaller $SourceInstaller $copy
+    $runner = Join-Path $caseDir 'runner.ps1'
+    @"
+Add-Type -TypeDefinition 'using System; namespace AtlassianMcpInstaller { public static class NativeMethods { public static IntPtr SendMessageTimeout(IntPtr h, uint m, UIntPtr w, string l, uint f, uint t, out UIntPtr r) { r = UIntPtr.Zero; return IntPtr.Zero; } } }'
+try {
+    & '$($copy.Replace("'", "''"))' -InstallDir '$((Join-Path $caseDir 'install').Replace("'", "''"))' -ProjectDir '$((Join-Path $caseDir 'project').Replace("'", "''"))' -Scope Project -Agents Claude -Binary '$((Join-Path $RepoRoot 'go.mod').Replace("'", "''"))' -EnableJira -JiraBaseUrl 'https://jira.internal.example.com/jira' -NonInteractive
+    exit 0
+} catch {
+    [Console]::Error.WriteLine(`$_)
+    exit 1
+}
+"@ | Set-Content -LiteralPath $runner -Encoding ASCII
+
+    $stdoutPath = Join-Path $caseDir 'stdout.txt'
+    $stderrPath = Join-Path $caseDir 'stderr.txt'
+    $oldHome = $env:HOME; $oldUserProfile = $env:USERPROFILE; $oldModuleAnalysisCache = $env:PSModuleAnalysisCachePath
+    try {
+        $env:HOME = Join-Path $caseDir 'home'
+        $env:USERPROFILE = Join-Path $caseDir 'home'
+        $env:PSModuleAnalysisCachePath = Join-Path $caseDir 'ps-module-cache\ModuleAnalysisCache'
+        $process = Start-Process -FilePath $PowerShellExe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$runner`"" `
+            -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath -PassThru -WindowStyle Hidden
+        $null = $process.Handle
+        if (-not $process.WaitForExit(90000)) {
+            $process.Kill()
+            Fail 'legacy installer did not finish within 90s'
+        }
+    } finally {
+        $env:HOME = $oldHome; $env:USERPROFILE = $oldUserProfile; $env:PSModuleAnalysisCachePath = $oldModuleAnalysisCache
+    }
+    if ($process.ExitCode -ne 0) { Fail "legacy install failed: $(Get-Content -LiteralPath $stderrPath -Raw)" }
+    Assert-File (Join-Path $caseDir 'install\atlassian-mcp.exe')
+    Assert-File (Join-Path $caseDir 'project\.mcp.json')
+    Assert-Count $stderrPath 'This installer is deprecated and will be removed in a later release.' 1
+    Assert-Count $stderrPath 'Use the new one: https://github.com/chiendao1808/atlassian-mcp/releases/latest' 1
+    Assert-NotContains $stdoutPath 'deprecated'
+    Assert-NotContains (Join-Path $caseDir 'project\.mcp.json') 'deprecated'
+}
+
+# Runs one successful install with seeded "persisted" values and returns what it persisted.
+# Only valid under isolation, where persisted User values are the child's process environment.
+function Invoke-IsolatedPersistCase($Name, [string[]]$Arguments, [hashtable]$Seed) {
+    $dump = Join-Path $TmpRoot "$Name.env"
+    try {
+        $result = Invoke-InstallerSuccess $Name $Arguments ($Seed + @{ FAKE_ENV_DUMP = $dump })
+    } finally {
+        foreach ($key in @($Seed.Keys) + 'FAKE_ENV_DUMP') {
+            Remove-Item -LiteralPath "Env:$key" -ErrorAction SilentlyContinue
+        }
+    }
+    Assert-File $dump
+    $persisted = @{}
+    foreach ($line in Get-Content -LiteralPath $dump) {
+        $key, $value = $line -split '=', 2
+        $persisted[$key] = $value
+    }
+    [pscustomobject]@{ CaseDir = $result.CaseDir; Env = $persisted }
+}
+
+function Test-IsolatedJiraVersionAndAccessTokenPersistedConfig {
+    $result = Invoke-IsolatedPersistCase 'isolated-jira-10-7-persisted' @(
+        '-Binary', (Join-Path $RepoRoot 'go.mod'),
+        '-Agents', 'Codex',
+        '-EnableJira',
+        '-JiraBaseUrl', 'https://jira.internal.example.com/jira',
+        '-JiraApiVersion', '10.7',
+        '-JiraAccessTokenEnv', 'JIRA_ACCESS_TOKEN_FIXTURE'
+    ) @{ JIRA_ACCESS_TOKEN_FIXTURE = 'fixture-jira-access-token'; JIRA_USERNAME = 'stale-user'; JIRA_PASSWORD = 'stale-password'; JIRA_PAT = 'fixture-stale-jira-pat' }
+
+    if ($result.Env['JIRA_API_VERSION'] -ne '10.7') { Fail 'JIRA_API_VERSION was not persisted as 10.7' }
+    if ($result.Env['JIRA_ACCESS_TOKEN'] -ne 'fixture-jira-access-token') { Fail 'selected Jira access token was not persisted as JIRA_ACCESS_TOKEN' }
+    foreach ($key in @('JIRA_USERNAME', 'JIRA_PASSWORD', 'JIRA_PAT')) {
+        if ($result.Env.ContainsKey($key)) { Fail "$key was not cleared for Jira 10.7" }
+    }
+    $codex = Join-Path $result.CaseDir 'project\.codex\config.toml'
+    Assert-Contains $codex 'JIRA_API_VERSION = "10.7"'
+    Assert-Contains $codex 'JIRA_ACCESS_TOKEN = "fixture-jira-access-token"'
+    Assert-NotContains $codex 'JIRA_USERNAME'
+    Assert-NotContains $codex 'JIRA_PASSWORD'
+    Assert-NotContains $codex 'JIRA_PAT'
+}
+
+function Test-IsolatedJiraVersionAndAccessTokenValidation {
+    $base = @(
+        '-Binary', (Join-Path $RepoRoot 'go.mod'),
+        '-Agents', 'None',
+        '-EnableJira',
+        '-JiraBaseUrl', 'https://jira.internal.example.com/jira'
+    )
+    $invalid = Invoke-InstallerCase 'isolated-jira-invalid-version' ($base + @('-JiraApiVersion', '10.8'))
+    if ($invalid.ExitCode -eq 0 -or $invalid.Output -notmatch 'JiraApiVersion|legacy.*10\.7') {
+        Fail "invalid Jira API version was not rejected: $($invalid.Output)"
+    }
+    $missing = Invoke-InstallerCase 'isolated-jira-missing-access-token' ($base + @('-JiraApiVersion', '10.7', '-JiraAccessTokenEnv', 'JIRA_ACCESS_TOKEN_MISSING'))
+    if ($missing.ExitCode -eq 0 -or $missing.Output -notmatch 'JIRA_ACCESS_TOKEN_MISSING') {
+        Fail "missing Jira access token was not rejected: $($missing.Output)"
+    }
+    try {
+        $legacyUsername = Invoke-InstallerCase 'isolated-jira-10-7-legacy-username' ($base + @(
+            '-JiraApiVersion', '10.7',
+            '-JiraAccessTokenEnv', 'JIRA_ACCESS_TOKEN_FIXTURE',
+            '-JiraUsername', 'jira-svc',
+            '-JiraPasswordEnv', 'JIRA_PASSWORD_FIXTURE'
+        )) @{ JIRA_ACCESS_TOKEN_FIXTURE = 'fixture-jira-access-token'; JIRA_PASSWORD_FIXTURE = 'fixture-jira-password' }
+    } finally {
+        Remove-Item -LiteralPath Env:JIRA_ACCESS_TOKEN_FIXTURE, Env:JIRA_PASSWORD_FIXTURE -ErrorAction SilentlyContinue
+    }
+    if ($legacyUsername.ExitCode -eq 0 -or $legacyUsername.Output -notmatch 'JiraUsername') {
+        Fail "legacy Jira username was accepted for 10.7: $($legacyUsername.Output)"
+    }
+}
+
+function Test-IsolatedConfluencePersistedEnvClearsWhenDisabledOrCredentialsOmitted {
+    $stale = @{}
+    foreach ($key in @('CONFLUENCE_BASE_URL', 'CONFLUENCE_CA_FILE', 'CONFLUENCE_USERNAME', 'CONFLUENCE_PASSWORD')) {
+        $stale[$key] = "stale-$key"
+    }
+    $disabled = Invoke-IsolatedPersistCase 'isolated-confluence-disabled-clears' @(
+        '-Binary', (Join-Path $RepoRoot 'go.mod'),
+        '-Agents', 'None',
+        '-EnableJira',
+        '-JiraBaseUrl', 'https://jira.internal.example.com/jira'
+    ) $stale.Clone()
+    foreach ($key in $stale.Keys) {
+        if ($disabled.Env.ContainsKey($key)) { Fail "$key was not cleared when Confluence was disabled" }
+    }
+
+    $omitted = Invoke-IsolatedPersistCase 'isolated-confluence-username-omitted-clears' @(
+        '-Binary', (Join-Path $RepoRoot 'go.mod'),
+        '-Agents', 'None',
+        '-EnableConfluence',
+        '-ConfluenceBaseUrl', 'https://confluence.internal.example.com/confluence'
+    ) $stale.Clone()
+    if ($omitted.Env['CONFLUENCE_BASE_URL'] -ne 'https://confluence.internal.example.com/confluence') {
+        Fail 'CONFLUENCE_BASE_URL was not refreshed when Confluence stayed enabled'
+    }
+    foreach ($key in @('CONFLUENCE_CA_FILE', 'CONFLUENCE_USERNAME', 'CONFLUENCE_PASSWORD')) {
+        if ($omitted.Env.ContainsKey($key)) { Fail "$key was not cleared when omitted from Confluence reinstall" }
+    }
 }
 
 $PersistedEnvSnapshot = $null
@@ -1810,6 +2025,7 @@ $ProcessEnvSnapshot = @{}
 if (-not $IsolateUserEnv) {
     $PersistedEnvSnapshot = Save-PersistedEnv
 }
+$SourceInstaller = $Installer
 try {
     New-Item -ItemType Directory -Force -Path $TmpRoot | Out-Null
     if ($IsolateUserEnv) {
@@ -1837,6 +2053,7 @@ try {
         'Test-ClaudeCliRegistersScopeLocalAndUser',
         'Test-ClaudeCliMissingBinaryErrorsClearly',
         'Test-RerunIsIdempotentConfigFailureRollsBackAndRestrictsAcls',
+        'Test-CodexInlineMcpServersValue',
         'Test-AgentSelectionContract',
         'Test-CursorConfigPathsAndScopeMapping',
         'Test-CursorMergePreservesExistingJson',
@@ -1854,10 +2071,12 @@ try {
         'Test-OmpScopeAndEntry',
         'Test-OmpMergeAndReplace',
         'Test-OmpDisabledWarning',
-        'Test-JsonPreflightBeforeClaude'
+        'Test-JsonPreflightBeforeClaude',
+        'Test-LegacyInstallWarnsDeprecationOnStderr'
     )
     if ($IsolateUserEnv) {
         $tests = @($tests | Where-Object { $_ -notin $UserEnvTests })
+        $tests += @($UserEnvTests | ForEach-Object { $_ -replace '^Test-', 'Test-Isolated' })
     }
     if (-not [string]::IsNullOrEmpty($TestFilter)) {
         if ($tests -cnotcontains $TestFilter) {

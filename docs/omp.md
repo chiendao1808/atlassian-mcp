@@ -1,9 +1,27 @@
 # OMP MCP Configuration
 
-Select `--agents omp` (Bash) or `-Agents Omp` (PowerShell), with the module flags from the README. User scope merges into `~/.omp/agent/mcp.json`; project and local scope both use `<project>/.omp/mcp.json`. Profiles and `OMP_PROFILE`, `PI_PROFILE`, `PI_CODING_AGENT_DIR` and `PI_CONFIG_DIR` are deliberately ignored.
+Run `atlassian-mcp setup` and select OMP. See the [README](../README.md#install). Setup writes `~/.omp/agent/mcp.json` for all your projects or `<project>/.omp/mcp.json` for one project, and keeps all other servers and settings. A project entry looks like this:
 
-The `mcpServers.atlassian` entry contains exactly `{"type":"stdio","command":"<absolute installed command>","args":[]}`. Bash uses `atlassian-mcp-run` and requires `jq`; Windows uses `atlassian-mcp.exe` directly and needs no `jq`. Never put credentials in OMP JSON: the Bash wrapper resolves credential environment indirection at runtime; Windows uses persisted User environment variables. Restart OMP after a Windows install to pick up those variables.
+```json
+{
+  "mcpServers": {
+    "atlassian": {
+      "type": "stdio",
+      "command": "atlassian-mcp",
+      "args": ["--config", "~/.atlassian-mcp/credentials.json"]
+    }
+  }
+}
+```
 
-Merging preserves unrelated root keys, server entries, arrays and non-ASCII text. An identical entry (regardless of key order, with case-sensitive values and keys) is left untouched. A conflicting entry fails unless `--replace` / `-Replace` is supplied; replacement changes only `mcpServers.atlassian`. Selected Cursor, Kiro and OMP JSON targets are checked before any agent config write or Claude CLI call. An existing target that cannot be read, contains malformed JSON (including comments, single-quoted strings, unquoted keys or non-JSON numbers such as `NaN`, `Infinity`, `01`, `+1`, `.5` and `1.`), or contains more than one JSON document is refused. Files must be valid UTF-8 (a Windows UTF-8 BOM is accepted); Windows PowerShell 5.1 can lose precision in unrelated integers beyond its supported range. Bash validation uses `jq` and the base-system tools `iconv`, `sed`, `grep`, `tr` and `cmp`. On Windows, a key differing only in letter case from `mcpServers` or `atlassian` is refused even with `-Replace`, because PowerShell cannot preserve both keys.
+For all your projects, `command` is the full path of the program. Do not add credentials to the entry. Check a project file for tokens of other tools before you commit it.
 
-At every scope, successful registration (including an identical reinstall) warns when `disabledServers` in `~/.omp/agent/mcp.json` is an array containing exactly `"atlassian"`. Run `/mcp enable atlassian` manually if desired; the installer never changes the list. A missing, unreadable or malformed user file is silently ignored when it is only advisory, not the selected write target.
+Setup ignores OMP profiles and the variables `OMP_PROFILE`, `PI_PROFILE`, `PI_CODING_AGENT_DIR` and `PI_CONFIG_DIR`.
+
+If `disabledServers` in `~/.omp/agent/mcp.json` contains `"atlassian"`, setup warns you but does not change the list. To enable the server, run `/mcp enable atlassian` in OMP.
+
+Close and reopen OMP after setup.
+
+## Old installer
+
+The deprecated installers select OMP with `--agents omp` or `-Agents Omp`. The Bash version needs `jq`. They refuse a conflicting `atlassian` entry unless you add `--replace` or `-Replace`, and refuse files that are not valid UTF-8 JSON.

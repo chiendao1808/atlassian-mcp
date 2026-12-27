@@ -235,10 +235,10 @@ test_checksum_mismatch_fails_without_replacing_destination() {
       --agents none \
       --enable-jira \
       --jira-base-url https://jira.internal.example.com/jira \
-      --non-interactive >/tmp/installer-checksum-mismatch.out 2>&1; then
+      --non-interactive >"$TMP_ROOT/installer-checksum-mismatch.out" 2>&1; then
     fail "checksum mismatch unexpectedly succeeded"
   fi
-  assert_contains /tmp/installer-checksum-mismatch.out "checksum mismatch"
+  assert_contains "$TMP_ROOT/installer-checksum-mismatch.out" "checksum mismatch"
   assert_contains "$dir/install/atlassian-mcp" "old binary"
 }
 
@@ -255,10 +255,10 @@ test_unsupported_platform_errors_before_download() {
       --agents none \
       --enable-jira \
       --jira-base-url https://jira.internal.example.com/jira \
-      --non-interactive >/tmp/installer-unsupported.out 2>&1; then
+      --non-interactive >"$TMP_ROOT/installer-unsupported.out" 2>&1; then
     fail "unsupported platform unexpectedly succeeded"
   fi
-  assert_contains /tmp/installer-unsupported.out "unsupported platform"
+  assert_contains "$TMP_ROOT/installer-unsupported.out" "unsupported platform"
   [[ ! -f "$dir/commands.log" ]] || assert_not_contains "$dir/commands.log" "curl"
 }
 
@@ -473,10 +473,10 @@ test_service_base_urls_reject_embedded_credentials() {
       --agents none \
       --enable-jira \
       --jira-base-url https://user:pass@jira.internal.example.com/jira \
-      --non-interactive >/tmp/installer-jira-credential.out 2>&1; then
+      --non-interactive >"$TMP_ROOT/installer-jira-credential.out" 2>&1; then
     fail "credential Jira URL unexpectedly succeeded"
   fi
-  assert_contains /tmp/installer-jira-credential.out "must not include embedded credentials"
+  assert_contains "$TMP_ROOT/installer-jira-credential.out" "must not include embedded credentials"
 
   local bitbucket="$TMP_ROOT/bitbucket-credential-url"
   mkdir -p "$bitbucket/home" "$bitbucket/install" "$bitbucket/project"
@@ -493,10 +493,10 @@ test_service_base_urls_reject_embedded_credentials() {
       --bitbucket-base-url https://user:pass@bitbucket.internal.example.com/bitbucket \
       --bitbucket-project-key PRJ \
       --bitbucket-token-env BITBUCKET_TOKEN_FOR_URL_TEST \
-      --non-interactive >/tmp/installer-bitbucket-credential.out 2>&1; then
+      --non-interactive >"$TMP_ROOT/installer-bitbucket-credential.out" 2>&1; then
     fail "credential Bitbucket URL unexpectedly succeeded"
   fi
-  assert_contains /tmp/installer-bitbucket-credential.out "must not include embedded credentials"
+  assert_contains "$TMP_ROOT/installer-bitbucket-credential.out" "must not include embedded credentials"
 }
 
 test_non_interactive_bitbucket_requires_token_env_value() {
@@ -515,10 +515,10 @@ test_non_interactive_bitbucket_requires_token_env_value() {
       --bitbucket-base-url https://bitbucket.internal.example.com/bitbucket \
       --bitbucket-project-key PRJ \
       --bitbucket-token-env UNSET_BITBUCKET_TOKEN \
-      --non-interactive >/tmp/installer-missing-token.out 2>&1; then
+      --non-interactive >"$TMP_ROOT/installer-missing-token.out" 2>&1; then
     fail "missing non-interactive Bitbucket token env unexpectedly succeeded"
   fi
-  assert_contains /tmp/installer-missing-token.out "UNSET_BITBUCKET_TOKEN is required"
+  assert_contains "$TMP_ROOT/installer-missing-token.out" "UNSET_BITBUCKET_TOKEN is required"
 }
 
 test_jira_and_confluence_username_require_module_and_password_env() {
@@ -538,10 +538,10 @@ test_jira_and_confluence_username_require_module_and_password_env() {
       --bitbucket-project-key PRJ \
       --bitbucket-token-env BITBUCKET_SECRET_ENV \
       --jira-username jira-svc \
-      --non-interactive >/tmp/installer-jira-username-no-enable.out 2>&1; then
+      --non-interactive >"$TMP_ROOT/installer-jira-username-no-enable.out" 2>&1; then
     fail "--jira-username without --enable-jira unexpectedly succeeded"
   fi
-  assert_contains /tmp/installer-jira-username-no-enable.out "--jira-username requires --enable-jira"
+  assert_contains "$TMP_ROOT/installer-jira-username-no-enable.out" "--jira-username requires --enable-jira"
 
   local missing_jira="$TMP_ROOT/jira-username-missing-password"
   mkdir -p "$missing_jira/home" "$missing_jira/install" "$missing_jira/project"
@@ -558,10 +558,10 @@ test_jira_and_confluence_username_require_module_and_password_env() {
       --jira-base-url https://jira.internal.example.com/jira \
       --jira-username jira-svc \
       --jira-password-env UNSET_JIRA_PASSWORD \
-      --non-interactive >/tmp/installer-jira-missing-password.out 2>&1; then
+      --non-interactive >"$TMP_ROOT/installer-jira-missing-password.out" 2>&1; then
     fail "missing Jira password env was not rejected"
   fi
-  assert_contains /tmp/installer-jira-missing-password.out "UNSET_JIRA_PASSWORD is required"
+  assert_contains "$TMP_ROOT/installer-jira-missing-password.out" "UNSET_JIRA_PASSWORD is required"
 
   local no_confluence="$TMP_ROOT/confluence-username-without-enable"
   mkdir -p "$no_confluence/home" "$no_confluence/install" "$no_confluence/project"
@@ -576,10 +576,10 @@ test_jira_and_confluence_username_require_module_and_password_env() {
       --enable-jira \
       --jira-base-url https://jira.internal.example.com/jira \
       --confluence-username confluence-svc \
-      --non-interactive >/tmp/installer-confluence-username-no-enable.out 2>&1; then
+      --non-interactive >"$TMP_ROOT/installer-confluence-username-no-enable.out" 2>&1; then
     fail "--confluence-username without --enable-confluence unexpectedly succeeded"
   fi
-  assert_contains /tmp/installer-confluence-username-no-enable.out "--confluence-username requires --enable-confluence"
+  assert_contains "$TMP_ROOT/installer-confluence-username-no-enable.out" "--confluence-username requires --enable-confluence"
 
   local missing_confluence="$TMP_ROOT/confluence-username-missing-password"
   mkdir -p "$missing_confluence/home" "$missing_confluence/install" "$missing_confluence/project"
@@ -596,10 +596,10 @@ test_jira_and_confluence_username_require_module_and_password_env() {
       --confluence-base-url https://confluence.internal.example.com/confluence \
       --confluence-username confluence-svc \
       --confluence-password-env UNSET_CONFLUENCE_PASSWORD \
-      --non-interactive >/tmp/installer-confluence-missing-password.out 2>&1; then
+      --non-interactive >"$TMP_ROOT/installer-confluence-missing-password.out" 2>&1; then
     fail "missing Confluence password env was not rejected"
   fi
-  assert_contains /tmp/installer-confluence-missing-password.out "UNSET_CONFLUENCE_PASSWORD is required"
+  assert_contains "$TMP_ROOT/installer-confluence-missing-password.out" "UNSET_CONFLUENCE_PASSWORD is required"
 }
 
 test_confluence_wrapper_clears_stale_fixed_env_and_preserves_password_alias() {
@@ -667,7 +667,7 @@ test_agent_config_escapes_wrapper_path_for_toml_and_json() {
       --agents both \
       --enable-jira \
       --jira-base-url https://jira.internal.example.com/jira \
-      --non-interactive >/tmp/installer-config-escaping.out 2>&1
+      --non-interactive >"$TMP_ROOT/installer-config-escaping.out" 2>&1
   assert_contains "$dir/project/.codex/config.toml" 'install \"quote\" \\slash/atlassian-mcp"'
   assert_contains "$dir/project/.mcp.json" 'install \"quote\" \\slash/atlassian-mcp-run'
 }
@@ -683,10 +683,10 @@ test_piped_installer_without_agents_fails_without_terminal() {
       --project-dir "$dir/project" \
       --scope project \
       --enable-jira \
-      --jira-base-url https://jira.internal.example.com/jira >/tmp/installer-piped.out 2>&1; then
+      --jira-base-url https://jira.internal.example.com/jira >"$TMP_ROOT/installer-piped.out" 2>&1; then
     fail "piped installer unexpectedly consumed stdin as the agent choice"
   fi
-  assert_contains /tmp/installer-piped.out "--agents requires a terminal"
+  assert_contains "$TMP_ROOT/installer-piped.out" "--agents requires a terminal"
   [[ ! -e "$dir/project/.codex/config.toml" ]] || fail "piped installer wrote codex config without terminal agent choice"
 }
 
@@ -727,10 +727,10 @@ test_claude_cli_missing_binary_errors_clearly() {
       --agents claude \
       --enable-jira \
       --jira-base-url https://jira.internal.example.com/jira \
-      --non-interactive >/tmp/installer-claude-missing.out 2>&1; then
+      --non-interactive >"$TMP_ROOT/installer-claude-missing.out" 2>&1; then
     fail "installer unexpectedly succeeded without claude CLI"
   fi
-  assert_contains /tmp/installer-claude-missing.out "claude CLI is required"
+  assert_contains "$TMP_ROOT/installer-claude-missing.out" "claude CLI is required"
 }
 
 test_rerun_is_idempotent_and_config_failure_rolls_back() {
@@ -761,7 +761,7 @@ test_rerun_is_idempotent_and_config_failure_rolls_back() {
       --agents both \
       --enable-jira \
       --jira-base-url https://jira.internal.example.com/jira \
-      --non-interactive >/tmp/installer-rollback.out 2>&1; then
+      --non-interactive >"$TMP_ROOT/installer-rollback.out" 2>&1; then
     fail "config failure unexpectedly succeeded"
   fi
   assert_contains "$dir/project/.codex/config.toml" "original config"
@@ -793,8 +793,8 @@ test_agent_selection_contract() {
         --agents "$valid" \
         --enable-jira \
         --jira-base-url https://jira.internal.example.com/jira \
-        --non-interactive >/tmp/installer-sel-valid.out 2>&1 ||
-      fail "--agents $valid unexpectedly failed: $(cat /tmp/installer-sel-valid.out)"
+        --non-interactive >"$TMP_ROOT/installer-sel-valid.out" 2>&1 ||
+      fail "--agents $valid unexpectedly failed: $(cat "$TMP_ROOT/installer-sel-valid.out")"
   done
 
   # both remains Claude + Codex only and never selects Cursor or Kiro.
@@ -832,8 +832,8 @@ test_agent_selection_contract() {
           --agents "$valid" \
           --enable-jira \
           --jira-base-url https://jira.internal.example.com/jira \
-          --non-interactive >/tmp/installer-sel-valid.out 2>&1 ||
-        fail "--agents $valid unexpectedly failed: $(cat /tmp/installer-sel-valid.out)"
+          --non-interactive >"$TMP_ROOT/installer-sel-valid.out" 2>&1 ||
+        fail "--agents $valid unexpectedly failed: $(cat "$TMP_ROOT/installer-sel-valid.out")"
     done
     # all selects all four agents.
     local all_dir="$TMP_ROOT/sel-valid-all"
@@ -868,7 +868,7 @@ test_agent_selection_contract() {
         --agents "$invalid" \
         --enable-jira \
         --jira-base-url https://jira.internal.example.com/jira \
-        --non-interactive >/tmp/installer-sel-invalid.out 2>&1; then
+        --non-interactive >"$TMP_ROOT/installer-sel-invalid.out" 2>&1; then
       fail "--agents '$invalid' unexpectedly succeeded"
     fi
     [[ ! -e "$dir/install/atlassian-mcp" ]] || fail "--agents '$invalid' installed before validation"
@@ -883,10 +883,10 @@ test_agent_selection_contract() {
       --agents invalid \
       --enable-jira \
       --jira-base-url https://jira.internal.example.com/jira \
-      --non-interactive >/tmp/installer-sel-msg.out 2>&1; then
+      --non-interactive >"$TMP_ROOT/installer-sel-msg.out" 2>&1; then
     fail "--agents invalid unexpectedly succeeded"
   fi
-  assert_contains /tmp/installer-sel-msg.out "must be one of: claude, codex, cursor, kiro"
+  assert_contains "$TMP_ROOT/installer-sel-msg.out" "must be one of: claude, codex, cursor, kiro"
 
   require_jq "omp selection cases" || return 0
   for valid in omp omp,cursor,omp; do
@@ -894,8 +894,8 @@ test_agent_selection_contract() {
       --binary "$REPO_ROOT/go.mod" \
       --agents "$valid" \
       --enable-jira \
-      --jira-base-url https://jira.internal.example.com/jira >/tmp/installer-sel-omp.out 2>&1 ||
-      fail "--agents $valid unexpectedly failed: $(cat /tmp/installer-sel-omp.out)"
+      --jira-base-url https://jira.internal.example.com/jira >"$TMP_ROOT/installer-sel-omp.out" 2>&1 ||
+      fail "--agents $valid unexpectedly failed: $(cat "$TMP_ROOT/installer-sel-omp.out")"
   done
 
   local omp_dir="$TMP_ROOT/sel-omp-omp/project"
@@ -916,14 +916,14 @@ test_agent_selection_contract() {
       --binary "$REPO_ROOT/go.mod" \
       --agents "$invalid" \
       --enable-jira \
-      --jira-base-url https://jira.internal.example.com/jira >/tmp/installer-sel-omp.out 2>&1; then
+      --jira-base-url https://jira.internal.example.com/jira >"$TMP_ROOT/installer-sel-omp.out" 2>&1; then
       fail "--agents '$invalid' unexpectedly succeeded"
     fi
-    assert_contains /tmp/installer-sel-omp.out "cannot be combined"
+    assert_contains "$TMP_ROOT/installer-sel-omp.out" "cannot be combined"
     [[ ! -e "$TMP_ROOT/sel-omp-invalid-$invalid/install/atlassian-mcp" ]] || fail "--agents '$invalid' installed before validation"
   done
 
-  grep -E 'must be one of: .*omp' /tmp/installer-sel-msg.out >/dev/null || fail "invalid agent message does not offer omp"
+  grep -E 'must be one of: .*omp' "$TMP_ROOT/installer-sel-msg.out" >/dev/null || fail "invalid agent message does not offer omp"
   bash "$INSTALLER" --help | grep -E -- '--agents .*omp' >/dev/null || fail "--help does not offer omp for --agents"
 }
 
@@ -1336,8 +1336,8 @@ test_cursor_config_paths_and_scope_mapping() {
         --agents cursor \
         --enable-jira \
         --jira-base-url https://jira.internal.example.com/jira \
-        --non-interactive >/tmp/installer-cursor-scope.out 2>&1 ||
-      fail "cursor --scope $scope unexpectedly failed: $(cat /tmp/installer-cursor-scope.out)"
+        --non-interactive >"$TMP_ROOT/installer-cursor-scope.out" 2>&1 ||
+      fail "cursor --scope $scope unexpectedly failed: $(cat "$TMP_ROOT/installer-cursor-scope.out")"
     case "$scope" in
       user)
         assert_file "$dir/home/.cursor/mcp.json"
@@ -1377,8 +1377,8 @@ JSON
       --agents cursor \
       --enable-jira \
       --jira-base-url https://jira.internal.example.com/jira \
-      --non-interactive >/tmp/installer-cursor-merge.out 2>&1 ||
-    fail "cursor merge unexpectedly failed: $(cat /tmp/installer-cursor-merge.out)"
+      --non-interactive >"$TMP_ROOT/installer-cursor-merge.out" 2>&1 ||
+    fail "cursor merge unexpectedly failed: $(cat "$TMP_ROOT/installer-cursor-merge.out")"
   local cfg="$dir/project/.cursor/mcp.json"
   assert_contains "$cfg" '"existing"'
   assert_contains "$cfg" '"customSetting"'
@@ -1418,10 +1418,10 @@ JSON
       --agents cursor \
       --enable-jira \
       --jira-base-url https://jira.internal.example.com/jira \
-      --non-interactive >/tmp/installer-cursor-conflict.out 2>&1; then
+      --non-interactive >"$TMP_ROOT/installer-cursor-conflict.out" 2>&1; then
     fail "cursor conflict without --replace unexpectedly succeeded"
   fi
-  assert_contains /tmp/installer-cursor-conflict.out "use --replace"
+  assert_contains "$TMP_ROOT/installer-cursor-conflict.out" "use --replace"
   assert_contains "$dir/project/.cursor/mcp.json" "/somewhere/else"
 
   FAKE_LOG="$dir/commands.log" HOME="$dir/home" PATH="$dir/bin:/usr/bin:/bin" \
@@ -1434,8 +1434,8 @@ JSON
       --replace \
       --enable-jira \
       --jira-base-url https://jira.internal.example.com/jira \
-      --non-interactive >/tmp/installer-cursor-replace.out 2>&1 ||
-    fail "cursor replace unexpectedly failed: $(cat /tmp/installer-cursor-replace.out)"
+      --non-interactive >"$TMP_ROOT/installer-cursor-replace.out" 2>&1 ||
+    fail "cursor replace unexpectedly failed: $(cat "$TMP_ROOT/installer-cursor-replace.out")"
   assert_not_contains "$dir/project/.cursor/mcp.json" "/somewhere/else"
   assert_contains "$dir/project/.cursor/mcp.json" '"customSetting"'
   "$JQ_BIN" -e '.customSetting == true' "$dir/project/.cursor/mcp.json" >/dev/null || fail "replace dropped unrelated root key"
@@ -1450,8 +1450,8 @@ JSON
       --agents cursor \
       --enable-jira \
       --jira-base-url https://jira.internal.example.com/jira \
-      --non-interactive >/tmp/installer-cursor-idem.out 2>&1 ||
-    fail "cursor reinstall unexpectedly failed: $(cat /tmp/installer-cursor-idem.out)"
+      --non-interactive >"$TMP_ROOT/installer-cursor-idem.out" 2>&1 ||
+    fail "cursor reinstall unexpectedly failed: $(cat "$TMP_ROOT/installer-cursor-idem.out")"
   assert_count "$dir/project/.cursor/mcp.json" '"atlassian"' 1
 }
 
@@ -1480,7 +1480,7 @@ test_cursor_rejects_malformed_existing_config() {
         --agents cursor \
         --enable-jira \
         --jira-base-url https://jira.internal.example.com/jira \
-        --non-interactive >/tmp/installer-cursor-bad.out 2>&1; then
+        --non-interactive >"$TMP_ROOT/installer-cursor-bad.out" 2>&1; then
       fail "cursor with $case_name config unexpectedly succeeded"
     fi
   done
@@ -1506,8 +1506,8 @@ test_cursor_command_escaping() {
       --agents cursor \
       --enable-jira \
       --jira-base-url https://jira.internal.example.com/jira \
-      --non-interactive >/tmp/installer-cursor-escaping.out 2>&1 ||
-    fail "cursor escaping install unexpectedly failed: $(cat /tmp/installer-cursor-escaping.out)"
+      --non-interactive >"$TMP_ROOT/installer-cursor-escaping.out" 2>&1 ||
+    fail "cursor escaping install unexpectedly failed: $(cat "$TMP_ROOT/installer-cursor-escaping.out")"
   local cfg="$dir/project/.cursor/mcp.json"
   "$JQ_BIN" -e '.mcpServers.atlassian.command | endswith("atlassian-mcp-run")' "$cfg" >/dev/null ||
     fail "cursor command does not point at the wrapper"
@@ -1533,8 +1533,8 @@ test_kiro_config_paths_and_scope_mapping() {
         --agents kiro \
         --enable-jira \
         --jira-base-url https://jira.internal.example.com/jira \
-        --non-interactive >/tmp/installer-kiro-scope.out 2>&1 ||
-      fail "kiro --scope $scope unexpectedly failed: $(cat /tmp/installer-kiro-scope.out)"
+        --non-interactive >"$TMP_ROOT/installer-kiro-scope.out" 2>&1 ||
+      fail "kiro --scope $scope unexpectedly failed: $(cat "$TMP_ROOT/installer-kiro-scope.out")"
     case "$scope" in
       user)
         assert_file "$dir/home/.kiro/settings/mcp.json"
@@ -1574,8 +1574,8 @@ JSON
       --agents kiro \
       --enable-jira \
       --jira-base-url https://jira.internal.example.com/jira \
-      --non-interactive >/tmp/installer-kiro-merge.out 2>&1 ||
-    fail "kiro merge unexpectedly failed: $(cat /tmp/installer-kiro-merge.out)"
+      --non-interactive >"$TMP_ROOT/installer-kiro-merge.out" 2>&1 ||
+    fail "kiro merge unexpectedly failed: $(cat "$TMP_ROOT/installer-kiro-merge.out")"
   local cfg="$dir/project/.kiro/settings/mcp.json"
   "$JQ_BIN" -e '.mcpServers["another-server"].command == "existing"' "$cfg" >/dev/null || fail "another-server entry changed"
   "$JQ_BIN" -e '.customSetting == true' "$cfg" >/dev/null || fail "unrelated root key changed"
@@ -1614,10 +1614,10 @@ JSON
       --agents kiro \
       --enable-jira \
       --jira-base-url https://jira.internal.example.com/jira \
-      --non-interactive >/tmp/installer-kiro-conflict.out 2>&1; then
+      --non-interactive >"$TMP_ROOT/installer-kiro-conflict.out" 2>&1; then
     fail "kiro conflict without --replace unexpectedly succeeded"
   fi
-  assert_contains /tmp/installer-kiro-conflict.out "use --replace"
+  assert_contains "$TMP_ROOT/installer-kiro-conflict.out" "use --replace"
   assert_contains "$dir/project/.kiro/settings/mcp.json" "/somewhere/else"
 
   FAKE_LOG="$dir/commands.log" HOME="$dir/home" PATH="$dir/bin:/usr/bin:/bin" \
@@ -1630,8 +1630,8 @@ JSON
       --replace \
       --enable-jira \
       --jira-base-url https://jira.internal.example.com/jira \
-      --non-interactive >/tmp/installer-kiro-replace.out 2>&1 ||
-    fail "kiro replace unexpectedly failed: $(cat /tmp/installer-kiro-replace.out)"
+      --non-interactive >"$TMP_ROOT/installer-kiro-replace.out" 2>&1 ||
+    fail "kiro replace unexpectedly failed: $(cat "$TMP_ROOT/installer-kiro-replace.out")"
   assert_not_contains "$dir/project/.kiro/settings/mcp.json" "/somewhere/else"
   "$JQ_BIN" -e '.customSetting == true' "$dir/project/.kiro/settings/mcp.json" >/dev/null || fail "replace dropped unrelated root key"
 
@@ -1644,8 +1644,8 @@ JSON
       --agents kiro \
       --enable-jira \
       --jira-base-url https://jira.internal.example.com/jira \
-      --non-interactive >/tmp/installer-kiro-idem.out 2>&1 ||
-    fail "kiro reinstall unexpectedly failed: $(cat /tmp/installer-kiro-idem.out)"
+      --non-interactive >"$TMP_ROOT/installer-kiro-idem.out" 2>&1 ||
+    fail "kiro reinstall unexpectedly failed: $(cat "$TMP_ROOT/installer-kiro-idem.out")"
   assert_count "$dir/project/.kiro/settings/mcp.json" '"atlassian":' 1
 }
 
@@ -1665,8 +1665,8 @@ test_kiro_only_install_does_not_touch_other_agents() {
       --agents kiro \
       --enable-jira \
       --jira-base-url https://jira.internal.example.com/jira \
-      --non-interactive >/tmp/installer-kiro-only.out 2>&1 ||
-    fail "kiro-only install unexpectedly failed: $(cat /tmp/installer-kiro-only.out)"
+      --non-interactive >"$TMP_ROOT/installer-kiro-only.out" 2>&1 ||
+    fail "kiro-only install unexpectedly failed: $(cat "$TMP_ROOT/installer-kiro-only.out")"
   assert_file "$dir/project/.kiro/settings/mcp.json"
   [[ ! -e "$dir/project/.cursor" ]] || fail "kiro-only install created Cursor config"
   [[ ! -e "$dir/project/.codex" ]] || fail "kiro-only install created Codex config"
@@ -1695,7 +1695,7 @@ test_multi_agent_failure_rolls_back_prior_writes() {
       --agents cursor,kiro \
       --enable-jira \
       --jira-base-url https://jira.internal.example.com/jira \
-      --non-interactive >/tmp/installer-rollback-ck.out 2>&1; then
+      --non-interactive >"$TMP_ROOT/installer-rollback-ck.out" 2>&1; then
     fail "cursor,kiro with directory Kiro target unexpectedly succeeded"
   fi
   [[ "$(cat "$dir/project/.cursor/mcp.json")" == "$original" ]] || fail "Cursor config was not restored to its original content"
@@ -1721,7 +1721,7 @@ test_multi_agent_failure_rolls_back_prior_writes() {
       --agents all \
       --enable-jira \
       --jira-base-url https://jira.internal.example.com/jira \
-      --non-interactive >/tmp/installer-rollback-all.out 2>&1; then
+      --non-interactive >"$TMP_ROOT/installer-rollback-all.out" 2>&1; then
     fail "all with directory Kiro target unexpectedly succeeded"
   fi
   assert_contains "$all_dir/project/.codex/config.toml" "original codex config"
@@ -1766,8 +1766,8 @@ test_dry_run_all_creates_no_cursor_or_kiro_config() {
       --dry-run \
       --enable-jira \
       --jira-base-url https://jira.internal.example.com/jira \
-      --non-interactive >/tmp/installer-dry-run-all.out 2>&1 ||
-    fail "dry-run all unexpectedly failed: $(cat /tmp/installer-dry-run-all.out)"
+      --non-interactive >"$TMP_ROOT/installer-dry-run-all.out" 2>&1 ||
+    fail "dry-run all unexpectedly failed: $(cat "$TMP_ROOT/installer-dry-run-all.out")"
   [[ ! -e "$dir/project/.cursor" ]] || fail "dry-run created Cursor config"
   [[ ! -e "$dir/project/.kiro" ]] || fail "dry-run created Kiro config"
   [[ ! -e "$dir/project/.codex" ]] || fail "dry-run created Codex config"
@@ -1804,8 +1804,8 @@ test_cursor_and_kiro_configs_contain_no_secrets() {
       --bitbucket-base-url https://bitbucket.internal.example.com/bitbucket \
       --bitbucket-project-key PRJ \
       --bitbucket-token-env BITBUCKET_SECRET_ENV \
-      --non-interactive >/tmp/installer-secrets-json.out 2>&1 ||
-    fail "all-agents install with secrets unexpectedly failed: $(cat /tmp/installer-secrets-json.out)"
+      --non-interactive >"$TMP_ROOT/installer-secrets-json.out" 2>&1 ||
+    fail "all-agents install with secrets unexpectedly failed: $(cat "$TMP_ROOT/installer-secrets-json.out")"
   local cfg
   for cfg in "$dir/project/.cursor/mcp.json" "$dir/project/.kiro/settings/mcp.json" "$dir/install/atlassian-mcp-run"; do
     assert_not_contains "$cfg" "super-secret-token"
@@ -1832,8 +1832,8 @@ test_cursor_only_install_skips_claude_and_codex() {
       --agents cursor \
       --enable-jira \
       --jira-base-url https://jira.internal.example.com/jira \
-      --non-interactive >/tmp/installer-cursor-only.out 2>&1 ||
-    fail "cursor-only install unexpectedly failed: $(cat /tmp/installer-cursor-only.out)"
+      --non-interactive >"$TMP_ROOT/installer-cursor-only.out" 2>&1 ||
+    fail "cursor-only install unexpectedly failed: $(cat "$TMP_ROOT/installer-cursor-only.out")"
   assert_file "$dir/project/.cursor/mcp.json"
   [[ ! -e "$dir/project/.codex" ]] || fail "cursor-only install created Codex config"
   [[ ! -e "$dir/project/.mcp.json" ]] || fail "cursor-only install created Claude config"
@@ -1871,10 +1871,10 @@ test_jq_required_for_json_agents() {
       --agents cursor \
       --enable-jira \
       --jira-base-url https://jira.internal.example.com/jira \
-      --non-interactive >/tmp/installer-jq-missing.out 2>&1; then
+      --non-interactive >"$TMP_ROOT/installer-jq-missing.out" 2>&1; then
     fail "cursor without jq unexpectedly succeeded"
   fi
-  assert_contains /tmp/installer-jq-missing.out "jq is required"
+  assert_contains "$TMP_ROOT/installer-jq-missing.out" "jq is required"
   [[ ! -e "$dir/install/atlassian-mcp" ]] || fail "missing jq still installed the binary"
 
   # Claude/Codex-only selections must not require jq even when it is absent.
@@ -1897,8 +1897,8 @@ test_jq_required_for_json_agents() {
       --agents both \
       --enable-jira \
       --jira-base-url https://jira.internal.example.com/jira \
-      --non-interactive >/tmp/installer-jq-ok.out 2>&1 ||
-    fail "both without jq unexpectedly failed: $(cat /tmp/installer-jq-ok.out)"
+      --non-interactive >"$TMP_ROOT/installer-jq-ok.out" 2>&1 ||
+    fail "both without jq unexpectedly failed: $(cat "$TMP_ROOT/installer-jq-ok.out")"
   assert_file "$ok_dir/project/.codex/config.toml"
   assert_file "$ok_dir/project/.mcp.json"
 
@@ -1922,22 +1922,98 @@ test_jq_required_for_json_agents() {
       --agents omp \
       --enable-jira \
       --jira-base-url https://jira.internal.example.com/jira \
-      --non-interactive >/tmp/installer-jq-omp.out 2>&1; then
+      --non-interactive >"$TMP_ROOT/installer-jq-omp.out" 2>&1; then
     fail "omp without jq unexpectedly succeeded"
   fi
-  assert_contains /tmp/installer-jq-omp.out "jq is required"
-  grep -i -- 'omp' /tmp/installer-jq-omp.out >/dev/null || fail "missing jq message does not name omp: $(cat /tmp/installer-jq-omp.out)"
+  assert_contains "$TMP_ROOT/installer-jq-omp.out" "jq is required"
+  grep -i -- 'omp' "$TMP_ROOT/installer-jq-omp.out" >/dev/null || fail "missing jq message does not name omp: $(cat "$TMP_ROOT/installer-jq-omp.out")"
   [[ ! -e "$omp_dir/install/atlassian-mcp" && ! -e "$omp_dir/install/atlassian-mcp-run" ]] || fail "missing jq still installed the binary or wrapper"
   [[ ! -e "$omp_dir/project/.omp" ]] || fail "missing jq still wrote OMP config"
+}
+
+# The old URL is piped into bash: old arguments must still install, with the notice on stderr only.
+test_piped_legacy_install_warns_deprecation_on_stderr() {
+  local dir="$TMP_ROOT/legacy-deprecation"
+  mkdir -p "$dir/home" "$dir/install" "$dir/project"
+  make_fakes "$dir/bin"
+  make_release_fixture "$dir/release"
+  cat "$INSTALLER" | FAKE_LOG="$dir/commands.log" FAKE_RELEASE_DIR="$dir/release" \
+    HOME="$dir/home" USERPROFILE="$dir/home" PATH="$dir/bin:/usr/bin:/bin" \
+    bash -s -- \
+      --install-dir "$dir/install" \
+      --project-dir "$dir/project" \
+      --scope project \
+      --agents claude \
+      --enable-jira \
+      --jira-base-url https://jira.internal.example.com/jira \
+      --non-interactive >"$dir/stdout" 2>"$dir/stderr" ||
+    fail "legacy install failed: $(cat "$dir/stderr")"
+  assert_contains "$dir/install/atlassian-mcp" "atlassian-mcp 1.2.3"
+  assert_contains "$dir/project/.mcp.json" "atlassian-mcp-run"
+  assert_count "$dir/stderr" "This installer is deprecated and will be removed in a later release." 1
+  assert_count "$dir/stderr" "Use the new one: https://github.com/chiendao1808/atlassian-mcp/releases/latest" 1
+  assert_not_contains "$dir/stdout" "deprecated"
+  assert_not_contains "$dir/project/.mcp.json" "deprecated"
+  assert_not_contains "$dir/install/atlassian-mcp-run" "deprecated"
 }
 
 test_final_paths_and_readme_bootstrap_contract() {
   assert_file "$REPO_ROOT/scripts/install-from-remote.sh"
   [[ ! -e "$REPO_ROOT/install-from-remote.sh" ]] || fail "root bash installer should not exist"
-  assert_contains "$REPO_ROOT/README.md" "https://raw.githubusercontent.com/chiendao1808/atlassian-mcp/\${INSTALLER_REF}/scripts/install-from-remote.sh"
-  assert_contains "$REPO_ROOT/README.md" "INSTALLER_REF='main'"
-  assert_contains "$REPO_ROOT/README.md" "--release-tag v1.0.4"
+  assert_contains "$REPO_ROOT/README.md" "https://github.com/chiendao1808/atlassian-mcp/releases/latest/download/install.sh"
+  # One paragraph must say that redirects changing scheme, host or port are blocked.
+  awk 'BEGIN { RS = "" } { p = tolower($0) } p ~ /redirect/ && p ~ /block/ && p ~ /scheme/ && p ~ /host/ && p ~ /port/ { found = 1 } END { exit !found }' \
+    <(tr -d '\r' <"$REPO_ROOT/README.md") ||
+    fail "README.md does not say that redirects changing scheme, host or port are blocked"
   assert_not_contains "$REPO_ROOT/README.md" "--source-repo-url"
+}
+
+# A table next to an inline mcp_servers value makes the whole Codex file invalid, so the installer
+# stops before the download and any write. Every table form stays accepted.
+test_codex_inline_mcp_servers_value() {
+  local -a inline=(
+    'mcp_servers = { atlassian = { command = "docker" } }\n'
+    'mcp_servers = { other = { command = "x" } }\n'
+    '  "mcp_servers"={}\n'
+    "'mcp_servers' = { other = { command = \"x\" } }\r\n"
+    'model = "m"\r\nmcp_servers = { other = { command = "x" } }\r\n'
+    'mcp_servers = { other = { command = "x" } }\n# BEGIN atlassian-mcp managed block\n[mcp_servers.atlassian]\ncommand = "old"\n# END atlassian-mcp managed block\n'
+  )
+  local -a tables=(
+    '[mcp_servers]\n'
+    '[mcp_servers]\nother = { command = "x" }\n'
+    '[mcp_servers.other]\ncommand = "x"\n'
+    'mcp_servers.other = { command = "x" }\n'
+    '# mcp_servers = { other = {} }\n'
+    '[profiles.p]\nmcp_servers = { other = {} }\n'
+  )
+  local index name dir config
+  for index in "${!inline[@]}"; do
+    name="codex-inline-$index"
+    dir="$TMP_ROOT/$name"
+    config="$dir/project/.codex/config.toml"
+    mkdir -p "${config%/*}"
+    printf '%b' "${inline[$index]}" >"$config"
+    cp "$config" "$dir/before.toml"
+    run_installer_expect_failure "$name" --agents both --enable-jira --jira-base-url https://jira.internal.example.com/jira
+    assert_contains "$dir/output" "gives mcp_servers an inline value"
+    assert_contains "$dir/output" "run: atlassian-mcp setup"
+    # The fakes log every download and every claude call.
+    [[ ! -s "$dir/commands.log" ]] || fail "$name: downloaded or called claude: $(cat "$dir/commands.log")"
+    [[ ! -e "$dir/install/atlassian-mcp" ]] || fail "$name: installed the program"
+    cmp -s "$dir/before.toml" "$config" || fail "$name: changed the Codex file"
+  done
+  for index in "${!tables[@]}"; do
+    name="codex-tables-$index"
+    config="$TMP_ROOT/$name/project/.codex/config.toml"
+    mkdir -p "${config%/*}"
+    printf '%b' "${tables[$index]}" >"$config"
+    cp "$config" "$TMP_ROOT/$name/before.toml"
+    run_installer "$name" --agents codex --enable-jira --jira-base-url https://jira.internal.example.com/jira
+    assert_count "$config" "[mcp_servers.atlassian]" 1
+    cmp -s "$TMP_ROOT/$name/before.toml" <(head -c "$(wc -c <"$TMP_ROOT/$name/before.toml")" "$config") ||
+      fail "$name: other content changed"
+  done
 }
 
 for test_name in \
@@ -1960,6 +2036,7 @@ for test_name in \
   test_claude_cli_missing_binary_errors_clearly \
   test_rerun_is_idempotent_and_config_failure_rolls_back \
   test_dry_run_validates_without_side_effects \
+  test_codex_inline_mcp_servers_value \
   test_agent_selection_contract \
   test_cursor_config_paths_and_scope_mapping \
   test_cursor_merge_preserves_existing_json \
@@ -1979,6 +2056,7 @@ for test_name in \
   test_omp_merge_and_replace \
   test_omp_disabled_warning \
   test_json_preflight_before_claude \
+  test_piped_legacy_install_warns_deprecation_on_stderr \
   test_final_paths_and_readme_bootstrap_contract
 do
   if [[ -n "${TEST_FILTER:-}" && "$test_name" != "$TEST_FILTER" ]]; then

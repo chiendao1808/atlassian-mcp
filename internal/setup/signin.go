@@ -148,6 +148,8 @@ func (s *session) askToken(p *product) (bool, error) {
 	prompt := "  Token: "
 	if p.replace {
 		prompt = console.Text("  New %s token (press Enter to keep the saved one): ", p.name)
+	} else {
+		s.Printf("  Press Enter to leave it out. Run setup again to add a token.\n")
 	}
 	secret, err := s.Secret(prompt)
 	if err != nil {
@@ -161,7 +163,8 @@ func (s *session) askToken(p *product) (bool, error) {
 		p.replace = false
 		return true, nil
 	}
-	return s.credentialMenu(p)
+	s.skip(p)
+	return false, nil
 }
 
 func (s *session) askUsername(p *product) (bool, error) {
@@ -219,7 +222,12 @@ func (s *session) warnPassword(p *product) {
 func (s *session) skip(p *product) {
 	p.setSecret("")
 	p.state = skipped
-	s.Printf("  Not checked. No password is saved.\n")
+	// After a rejected replacement, bind must not bring back the saved token that it replaced. The
+	// saved token of another address or version stays available for a return to it.
+	if p.usesToken() && p.saved != nil && p.saved.version == p.version && sameServer(p.saved.url, p.url) {
+		p.saved = nil
+	}
+	s.Printf("  Not checked. No %s is saved.\n", p.secretName())
 }
 
 // retrySecret asks for a rejected secret again. Enter opens the other options.
@@ -250,14 +258,17 @@ func (s *session) retrySecret(p *product) (bool, error) {
 
 func (s *session) credentialMenu(p *product) (bool, error) {
 	if p.usesToken() {
-		s.Printf("\n  1. Enter the token again\n  2. Change settings\n  3. Stop without saving\n")
-		n, err := s.Choose("  Choose [1]: ", 3, 1)
+		s.Printf("\n  1. Enter the token again\n  2. Change settings\n  3. Continue without a token\n  4. Stop without saving\n")
+		n, err := s.Choose("  Choose [1]: ", 4, 1)
 		switch {
 		case err != nil:
 			return false, err
 		case n == 2:
 			return false, errBack
 		case n == 3:
+			s.skip(p)
+			return false, nil
+		case n == 4:
 			return false, console.ErrCanceled
 		}
 		return s.retrySecret(p)

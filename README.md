@@ -35,6 +35,7 @@ Have this ready for each product that you use. You can leave out the others.
 | Confluence | Base URL, user name and password |
 | Bitbucket | Base URL, project key (for example `APP`) and a token. In Bitbucket: your avatar > Manage account > Personal Access Token. To work on pull requests, the token needs Repository write |
 
+- **No token yet?** You can save the other settings now and add the token later. Until then, Jira 10.7 or Bitbucket does not work.
 - **Base URL:** use the final address of the server, without a page path. [Redirects are blocked](#security).
 - **Jira version:** ask your team if you do not know whether to choose `10.7` or `legacy`.
 - **Team template:** if your team has a [template file](#team-template), get it first. It fills in the shared settings.
@@ -57,7 +58,10 @@ Setup asks for the credentials of each product and checks them immediately.
 
 - Paste the token, or type your user name and password. Tokens and passwords show as `*`.
 - If your environment variables already hold a credential for the same URL, setup offers to use it.
-- For Confluence and legacy Jira, you can leave out the user name or password. You then give it to your agent when you sign in, and your agent may keep it in its history. A token cannot be left out.
+- For Confluence and legacy Jira, you can leave out the user name or password. You then give it to your agent when you sign in, and your agent may keep it in its history.
+- For Jira 10.7 and Bitbucket, you can leave out the token: press Enter when setup asks for it. Setup then saves the other settings without checking them. The product does not work until you [add a token](#update-or-change-settings).
+- If the server rejects a token, press Enter at the next question to see other options. `Continue without a token` saves neither the rejected token nor the one that it replaced.
+- If setup cannot check a token, for example because the server is not reachable, `Continue without checking` saves the token that you entered.
 
 ### Step 3 of 3: Agents
 
@@ -74,7 +78,7 @@ Setup may ask two more questions: whether to replace an [existing `atlassian` en
 
 ### Check that it works
 
-Close and reopen your agents. Then ask one of them: "Show my open Jira issues." Without Jira, ask "List the Confluence spaces." or "List the open pull requests in &lt;repository&gt;."
+Close and reopen your agents. Then ask one of them: "Show my open Jira issues." Without Jira, ask "List the Confluence spaces." or "List the open pull requests in &lt;repository&gt;." Jira 10.7 and Bitbucket answer only if you saved a token.
 
 ## Update or change settings
 
@@ -87,6 +91,8 @@ atlassian-mcp setup
 ```
 
 If the terminal does not find this command, use the full path: `& "$env:USERPROFILE\.local\bin\atlassian-mcp.exe" setup` on Windows or `~/.local/bin/atlassian-mcp setup` on Linux. If you remove an agent from the list, it keeps its entry: setup never removes entries.
+
+**Add a token that you left out:** run setup again. Press Enter to keep the saved settings, then enter the token in step 2. After setup, close and reopen your agents, because the server reads the settings only when it starts.
 
 **Install a specific release**, for example `v1.2.0`:
 
@@ -145,7 +151,8 @@ To run the tests, use `go test ./...`. See also [architecture](docs/architecture
 | `Setup needs an interactive terminal.` | Run setup in a terminal, on Windows in PowerShell. In CI, use [environment variables](#environment-variables-and-ci) |
 | `Could not reach <URL>.` | Check your VPN and the URL, then try again |
 | `<product> gave an unexpected answer` | Use the base address only, without a page path |
-| `Rejected (401).` | Create a new token, or check your user name and password. After several failed tries, sign in to Jira in your browser first |
+| `Rejected (401).` | Create a new token, or check your user name and password. After several failed tries, sign in to Jira in your browser first. To save without a token, press Enter at the token question and choose `Continue without a token` |
+| `<product> will not work without a token.` | [Add a token](#update-or-change-settings), then reopen your agents |
 | `Stopped. This address redirects to a different one:` | Enter the final base address. Ask your team if you are not sure |
 | A tool reports `The server redirected to a different scheme, host or port.` | Run setup again and correct the URL. If you use environment variables, correct the variable |
 | `The server certificate is not trusted.` | Enter the CA file from your IT team |
@@ -157,7 +164,7 @@ To run the tests, use `go test ./...`. See also [architecture](docs/architecture
 
 ### Team template
 
-A template lets colleagues type only their credentials. Setup asks for it the first time. Later, choose `Load a team template` in step 1. All fields except `version` are optional:
+A template fills in the shared settings, so colleagues only add their credentials. They can still [leave out a token](#step-2-of-3-sign-in). Setup asks for the template the first time. Later, choose `Load a team template` in step 1. All fields except `version` are optional:
 
 ```json
 {

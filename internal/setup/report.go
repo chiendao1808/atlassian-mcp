@@ -85,8 +85,10 @@ func (s *session) printClosing(registered []registration.Agent, failed []failure
 			if warnProject {
 				steps = append(steps, pathStep)
 			}
-			steps = append(steps, "Close and reopen "+joinAgents(registered, ", ", " and ")+".",
-				`Ask your agent: "`+s.exampleRequest()+`"`)
+			steps = append(steps, "Close and reopen "+joinAgents(registered, ", ", " and ")+".")
+			if example := s.exampleRequest(); example != "" {
+				steps = append(steps, `Ask your agent: "`+example+`"`)
+			}
 			s.printSteps(steps)
 		}
 		if s.project != "" && len(registered) > 0 {
@@ -99,7 +101,9 @@ func (s *session) printClosing(registered []registration.Agent, failed []failure
 		}
 	}
 	for _, p := range s.products() {
-		if !p.usesToken() && p.secret == "" {
+		if p.lacksToken() {
+			s.Printf("\n%s will not work without a token. Run setup again to add one.\nThen reopen your agents. The server reads settings only at startup.\n", p.name)
+		} else if p.secret == "" {
 			s.Printf("\n%s has no saved password. Ask your agent to sign in to %s, or\nrun setup again to save a password.\n", p.name, p.name)
 		}
 	}
@@ -144,14 +148,17 @@ func (s *session) printSteps(steps []string) {
 	}
 }
 
+// exampleRequest returns a request that the saved settings can answer, or "" if there is none.
 func (s *session) exampleRequest() string {
 	switch {
-	case s.jira.url != "":
+	case s.jira.url != "" && !s.jira.lacksToken():
 		return "Show my open Jira issues."
 	case s.confluence.url != "":
 		return "List the Confluence spaces."
+	case s.bitbucket.url != "" && !s.bitbucket.lacksToken():
+		return "List the open pull requests in <repository>."
 	}
-	return "List the open pull requests in <repository>."
+	return ""
 }
 
 var oldVariables = []string{

@@ -18,7 +18,7 @@ Jira settings:
 | `jira.caFile` | `JIRA_CA_FILE` | system | CA file when TLS verification is on. |
 | `jira.maxAttachmentBytes` | `JIRA_MAX_ATTACHMENT_BYTES` | `104857600` | Positive byte ceiling for one decoded attachment upload, `10.7` only. Invalid values disable Jira registration. |
 
-Run `atlassian-mcp setup` to enter these settings. It asks for the URL, the Jira version and the token, or for the user name and password with `legacy`, and checks them with your server. See the [README](../../README.md#setup). Setup does not ask for `jira.maxAttachmentBytes`; add it to the settings file yourself if you need it. Setup keeps a valid value.
+Run `atlassian-mcp setup` to enter these settings. It asks for the URL, the Jira version and the token, or for the user name and password with `legacy`, and checks them with your server. You can leave out the token and save the other settings, but the server then starts without the Jira 10.7 tools. To add the token, run setup again and reopen your agents. See the [README](../../README.md#setup). Setup does not ask for `jira.maxAttachmentBytes`; add it to the settings file yourself if you need it. Setup keeps a valid value.
 
 The old installers `install-from-remote.sh` and `install-from-remote.ps1` are deprecated. See [Move from the old installers](../../README.md#move-from-the-old-installers). Do not put a token in installer commands, URLs, logs or docs.
 

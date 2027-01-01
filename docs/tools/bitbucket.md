@@ -32,6 +32,8 @@ The Bitbucket module registers these tools after valid static configuration (`BI
 | `bitbucket_reopen_pull_request` | Destructive write | Reopens one PR with version safety. Requires client approval. |
 | `bitbucket_update_pull_request` | Additive write | Updates title, description, and/or reviewers using auto-preserve semantics: omitted fields are preserved from a pre-PUT GET; version is always resolved automatically. An explicitly empty `reviewers` array clears all reviewers. Requires client approval. |
 
+The server needs all three values at startup. With `--config`, they come from `bitbucket.url`, `bitbucket.projectKey` and `bitbucket.token` in the settings file. `atlassian-mcp setup` can save the file without a token, but the server then starts without the Bitbucket tools. To add the token, run setup again and reopen your agents. See the [README](../../README.md#setup).
+
 All tool results use the shared envelope: `success`, `service`, `tool`, `data`, `error`, and optional `meta`.
 
 Mutation tools (create, commit, merge, decline, reopen, update, comment, review status) require client approval under the project policy. Read-only tools require no approval.

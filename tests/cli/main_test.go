@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -254,6 +255,41 @@ func (p *mcpProcess) requireOK(t *testing.T, tool string, args map[string]any) {
 	}
 }
 
+// requireStartupWarning stops the server, which completes its stderr, and then checks for the
+// no-module warning and that stderr shows no token.
+func (p *mcpProcess) requireStartupWarning(t *testing.T, want bool) {
+	t.Helper()
+	_ = p.session.Close()
+	stderr := p.stderr.String()
+	lines := strings.Split(strings.ReplaceAll(stderr, "\r\n", "\n"), "\n")
+	if got := slices.Contains(lines, "no Atlassian business module enabled"); got != want {
+		t.Fatalf("no-module warning shown = %t, want %t", got, want)
+	}
+	for i, secret := range []string{"file-jira-token", "file-bitbucket-token", "env-"} {
+		if strings.Contains(stderr, secret) {
+			t.Fatalf("stderr shows forbidden value %d", i)
+		}
+	}
+}
+
+// requireNoTokenInput checks that no tool takes a token as an argument.
+func (p *mcpProcess) requireNoTokenInput(t *testing.T) {
+	t.Helper()
+	res, err := p.session.ListTools(p.ctx, nil)
+	if err != nil {
+		t.Fatalf("list tools: %v", err)
+	}
+	for _, tool := range res.Tools {
+		schema, _ := tool.InputSchema.(map[string]any)
+		properties, _ := schema["properties"].(map[string]any)
+		for name := range properties {
+			if strings.Contains(strings.ToLower(name), "token") {
+				t.Errorf("tool %s takes %q", tool.Name, name)
+			}
+		}
+	}
+}
+
 // recorder is a loopback Atlassian stand-in that records the Authorization header of each request.
 type recorder struct {
 	*httptest.Server
@@ -379,6 +415,8 @@ func TestConfigFileIsTheOnlySource(t *testing.T) {
 		p.requireOK(t, "bitbucket_list_branches", branchArgs)
 		requireOnly(t, fileSrv, "Bearer file-jira-token", "Bearer file-bitbucket-token")
 		requireUntouched(t, envSrv)
+		p.requireNoTokenInput(t)
+		p.requireStartupWarning(t, false)
 	})
 
 	t.Run("legacy jira and confluence use file passwords at call time", func(t *testing.T) {
@@ -431,6 +469,39 @@ func TestConfigFileIsTheOnlySource(t *testing.T) {
 		p.requireServices(t, "bitbucket")
 		p.requireOK(t, "bitbucket_list_branches", branchArgs)
 		requireOnly(t, fileSrv, "Bearer file-bitbucket-token")
+		requireUntouched(t, envSrv)
+		p.requireNoTokenInput(t)
+		p.requireStartupWarning(t, false)
+	})
+
+	// Setup saves a Bitbucket token that was left out as an empty string.
+	t.Run("missing bitbucket token drops only bitbucket", func(t *testing.T) {
+		home := t.TempDir()
+		fileSrv, envSrv := newRecorder(t, nil), newRecorder(t, nil)
+		writeConfig(t, home, map[string]any{
+			"jira":      map[string]any{"url": fileSrv.URL, "apiVersion": "10.7", "token": "file-jira-token"},
+			"bitbucket": map[string]any{"url": fileSrv.URL, "projectKey": "APP", "token": ""},
+		})
+		p := serve(t, home, conflictingEnv(envSrv.URL), "--config", literalConfig)
+		p.requireServices(t, "jira")
+		p.requireOK(t, "jira_authenticate", nil)
+		requireOnly(t, fileSrv, "Bearer file-jira-token")
+		requireUntouched(t, envSrv)
+		p.requireNoTokenInput(t)
+		p.requireStartupWarning(t, false)
+	})
+
+	t.Run("both tokens missing starts with no business tools", func(t *testing.T) {
+		home := t.TempDir()
+		fileSrv, envSrv := newRecorder(t, nil), newRecorder(t, nil)
+		writeConfig(t, home, map[string]any{
+			"jira":      map[string]any{"url": fileSrv.URL, "apiVersion": "10.7"},
+			"bitbucket": map[string]any{"url": fileSrv.URL, "projectKey": "APP", "token": ""},
+		})
+		p := serve(t, home, conflictingEnv(envSrv.URL), "--config", literalConfig)
+		p.requireServices(t)
+		p.requireStartupWarning(t, true)
+		requireUntouched(t, fileSrv)
 		requireUntouched(t, envSrv)
 	})
 

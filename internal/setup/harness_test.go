@@ -42,6 +42,12 @@ const (
 	savePrompt  = "Press Enter to save, or type a number to change one: "
 	templateAsk = "Team template file (press Enter if you do not have one): "
 	tlsWarning  = "Warning: TLS verification is off. Credentials could be stolen on the network.\n"
+
+	// The initial token question, the line after leaving it out and the menu after a rejection.
+	skipPrompt = "  Press Enter to leave it out. Run setup again to add a token.\n  Token: "
+	skipLine   = "  Not checked. No token is saved.\n"
+	tokenRetry = "  Token (press Enter for other options): "
+	tokenMenu  = "\n  1. Enter the token again\n  2. Change settings\n  3. Continue without a token\n  4. Stop without saving\n  Choose [1]: "
 )
 
 type step struct {
@@ -204,6 +210,7 @@ type world struct {
 	cancel      context.CancelFunc
 	restored    int
 	con         *scriptConsole
+	secrets     []string // of this case, beside the shared ones
 }
 
 func newWorld(t *testing.T) *world {
@@ -287,6 +294,13 @@ func (w *world) run(steps ...step) (int, string) {
 	con.mu.Lock()
 	defer con.mu.Unlock()
 	screen := con.screen.String()
+	// Before any failure message prints the screen.
+	for i, secret := range w.allSecrets() {
+		if strings.Contains(screen, secret) {
+			w.t.Errorf("screen shows secret %d", i)
+		}
+	}
+	screen = w.redact(screen)
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) || len(con.steps) > 0 {
 		next := ""
 		if len(con.steps) > 0 {
@@ -297,12 +311,18 @@ func (w *world) run(steps ...step) (int, string) {
 	if con.restored != 1 {
 		w.t.Errorf("console restored %d times, want once", con.restored)
 	}
-	for _, secret := range []string{jiraToken, bbToken, password} {
-		if strings.Contains(screen, secret) {
-			w.t.Errorf("screen shows a secret\n%s", screen)
-		}
-	}
 	return code, screen
+}
+
+func (w *world) allSecrets() []string {
+	return append([]string{jiraToken, bbToken, password}, w.secrets...)
+}
+
+func (w *world) redact(text string) string {
+	for _, secret := range w.allSecrets() {
+		text = strings.ReplaceAll(text, secret, "<secret>")
+	}
+	return text
 }
 
 func (w *world) write(path, content string) {
@@ -337,14 +357,54 @@ func (w *world) read(path string) string {
 
 func (w *world) saved() *config.File {
 	w.t.Helper()
-	file, err := config.LoadFile(w.settings())
-	if err != nil {
-		w.t.Fatalf("the server cannot load the saved settings: %v", err)
-	}
+	file := w.loadSaved()
 	if problems := file.ModuleErrors(); len(problems) > 0 {
 		w.t.Fatalf("saved settings disable a module: %v", problems)
 	}
 	return file
+}
+
+// savedWithout loads settings in which exactly these token fields, in product order, are absent.
+func (w *world) savedWithout(fields ...string) *config.File {
+	w.t.Helper()
+	file := w.loadSaved()
+	var want []config.FieldError
+	for _, field := range fields {
+		want = append(want, config.FieldError{Field: field, Reason: "is required"})
+	}
+	if problems := file.ModuleErrors(); !slices.Equal(problems, want) {
+		w.t.Fatalf("module errors %v, want %v", problems, want)
+	}
+	return file
+}
+
+func (w *world) loadSaved() *config.File {
+	w.t.Helper()
+	file, err := config.LoadFile(w.settings())
+	if err != nil {
+		w.t.Fatalf("the server cannot load the saved settings: %v", err)
+	}
+	return file
+}
+
+// wantSettings compares the saved document as written, so that an extra key or a placeholder
+// cannot hide behind decoding.
+func (w *world) wantSettings(want string) {
+	w.t.Helper()
+	canonical := func(doc string) string {
+		var value any
+		if err := json.Unmarshal([]byte(doc), &value); err != nil {
+			w.t.Fatalf("not JSON: %v", err)
+		}
+		data, err := json.Marshal(value)
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		return string(data)
+	}
+	if got, expected := canonical(w.read(w.settings())), canonical(want); got != expected {
+		w.t.Errorf("saved settings:\n%s\nwant:\n%s", w.redact(got), w.redact(expected))
+	}
 }
 
 func (w *world) residue() []string {

@@ -21,7 +21,7 @@ Inside setup, `internal/setup/console` asks the questions, `internal/setup/stora
 
 ## Settings
 
-Setup writes `~/.atlassian-mcp/credentials.json`: one JSON object with `"version": 1`. Unknown, repeated and `null` fields are errors.
+Setup writes `~/.atlassian-mcp/credentials.json`: one JSON object with `"version": 1`. Unknown, repeated and `null` fields are errors. Setup can save Jira 10.7 and Bitbucket without a token. The server still requires the token at startup and disables a module without it. "Required" in this table means required at startup.
 
 | Variable | File field | Default | Meaning |
 |---|---|---|---|
@@ -32,7 +32,7 @@ Setup writes `~/.atlassian-mcp/credentials.json`: one JSON object with `"version
 | `ATLASSIAN_MAX_RESPONSE_BYTES` | `maxResponseBytes` | `10485760` | Largest response body that is kept |
 | `JIRA_BASE_URL` | `jira.url` | none | Enables Jira |
 | `JIRA_API_VERSION` | `jira.apiVersion` | `legacy`; required in the file | `10.7` or `legacy` |
-| `JIRA_ACCESS_TOKEN` | `jira.token` | none | Required for Jira 10.7 |
+| `JIRA_ACCESS_TOKEN` | `jira.token` | none | Required for Jira 10.7; setup can save without it |
 | `JIRA_USERNAME`, `JIRA_PASSWORD` | `jira.username`, `jira.password` | none | Legacy Jira only |
 | `JIRA_CA_FILE` | `jira.caFile` | system | CA file when TLS verification is on |
 | `JIRA_MAX_ATTACHMENT_BYTES` | `jira.maxAttachmentBytes` | `104857600` | Largest decoded attachment, Jira 10.7 only |
@@ -41,7 +41,7 @@ Setup writes `~/.atlassian-mcp/credentials.json`: one JSON object with `"version
 | `CONFLUENCE_CA_FILE` | `confluence.caFile` | system | CA file when TLS verification is on |
 | `BITBUCKET_BASE_URL` | `bitbucket.url` | none | Enables Bitbucket |
 | `BITBUCKET_PROJECT_KEY` | `bitbucket.projectKey` | none | Required |
-| `BITBUCKET_BEARER_TOKEN` | `bitbucket.token` | none | Required |
+| `BITBUCKET_BEARER_TOKEN` | `bitbucket.token` | none | Required; setup can save without it |
 | `BITBUCKET_USER_SLUG` | `bitbucket.userSlug` | none | Needed to set a review status |
 | `BITBUCKET_CA_FILE` | `bitbucket.caFile` | system | CA file when TLS verification is on |
 

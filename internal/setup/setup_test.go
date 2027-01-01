@@ -3,6 +3,7 @@ package setup
 import (
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chiendao1808/atlassian-mcp/internal/config"
 	"github.com/chiendao1808/atlassian-mcp/internal/setup/console"
 	"github.com/chiendao1808/atlassian-mcp/internal/setup/platforms"
 	"github.com/chiendao1808/atlassian-mcp/internal/setup/storage"
@@ -62,8 +64,8 @@ func TestCommonPathWithTemplateThenCleanRerun(t *testing.T) {
 		warnings + "Press Enter if they are correct, or type a number to change one: \n\n" +
 		"Step 2 of 3: Sign in\nWarning: Credentials are saved as plain text. Any program you run can read them.\nFile: " + w.settings() +
 		"\nWhat you type or paste shows as *." + paste + "\n\n" +
-		"Jira (" + srv.URL + "/jira)\n  Get a token in Jira: your avatar > Profile > Personal access tokens.\n  Token: " + stars(jiraToken) + "\n  Checking ... Signed in as lee.\n\n" +
-		"Bitbucket (" + srv.URL + "/git)\n  Get a token in Bitbucket: your avatar > Manage account > Personal Access Token.\n  To work on pull requests, the token needs Repository write.\n  Token: " + stars(bbToken) + "\n  Checking ... Connected.\n\n" +
+		"Jira (" + srv.URL + "/jira)\n  Get a token in Jira: your avatar > Profile > Personal access tokens.\n" + skipPrompt + stars(jiraToken) + "\n  Checking ... Signed in as lee.\n\n" +
+		"Bitbucket (" + srv.URL + "/git)\n  Get a token in Bitbucket: your avatar > Manage account > Personal Access Token.\n  To work on pull requests, the token needs Repository write.\n" + skipPrompt + stars(bbToken) + "\n  Checking ... Connected.\n\n" +
 		"Step 3 of 3: Agents\n  1. Agents               Codex, Cursor (found on this computer)\n  2. Use in               all your projects\n  3. Bitbucket user       lee (from Jira, not checked)\n  4. Connection settings  Jira, Bitbucket\n" +
 		savePrompt + "\n"
 	if onWindows {
@@ -340,7 +342,7 @@ func TestMaskedInput(t *testing.T) {
 		ask(templateAsk, team), ask(listPrompt, ""),
 		// Ctrl+V, an arrow key, Backspace over wrapped rows, then pasted extra lines.
 		keys("Token: ", "ab\x7f\x08\x16\x1b[A"+secret+strings.Repeat("y", 50)+strings.Repeat("\x7f", 50)+"\r\ny\r\n2\r\n\r\n"),
-		keys("Repository write.\n  Token: ", "none\r\n\r\n"),
+		keys("Repository write.\n"+skipPrompt, "none\r\n\r\n"),
 		see("(none = no agents): ", func() {}),
 		ask("(none = no agents): ", "none"),
 		see(savePrompt, func() {
@@ -355,6 +357,198 @@ func TestMaskedInput(t *testing.T) {
 	file := w.saved()
 	if code != 0 || file.Jira.Token != secret || file.Bitbucket.Token != "none" {
 		t.Fatalf("exit %d, stored token lengths %d/%d\n%s", code, len(file.Jira.Token), len(file.Bitbucket.Token), screen)
+	}
+}
+
+// Leaving a token out does not hide a certificate file that disappeared before saving.
+func TestOptionalTokenSaveStillChecksCAFile(t *testing.T) {
+	for name, tc := range map[string]struct{ doc, variable string }{
+		"Jira":      {`"jira":{"url":"%s","apiVersion":"10.7","caFile":%s}`, "JIRA_CA_FILE"},
+		"Bitbucket": {`"bitbucket":{"url":"%s","projectKey":"APP","token":"","userSlug":"lee","caFile":%s}`, "BITBUCKET_CA_FILE"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w, srv := newWorld(t), newFakeServer(t, true)
+			w.found = []string{"codex"}
+			caFile := filepath.Join(w.home, "ca.pem")
+			w.write(caFile, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})))
+			product := strings.Replace(strings.Replace(tc.doc, "%s", srv.URL, 1), "%s", quoted(caFile), 1)
+			w.saveSettings(`{"version":1,"tlsVerify":true,` + product + `}`)
+			before := ""
+			code, screen := w.run(
+				ask(listPrompt, ""),
+				ask(skipPrompt, ""),
+				see(savePrompt, func() {
+					if err := os.Remove(caFile); err != nil {
+						t.Error(err)
+					}
+					before = w.snapshot()
+				}),
+				ask(savePrompt, ""),
+				keys("CA file (none = system default) [", "\x03"), // back in step 1
+			)
+			has(t, screen, "Cannot save these settings: "+tc.variable+" is not readable.\n")
+			lacks(t, screen, "is required", "registered")
+			if code != 130 || w.snapshot() != before || len(w.appended) != 0 || len(srv.seen()) != 0 {
+				t.Fatalf("exit %d, %d requests\n%s", code, len(srv.seen()), screen)
+			}
+		})
+	}
+}
+
+// Saving accepts a missing Jira 10.7 or Bitbucket token and nothing else, and does not change the
+// document that it checks.
+func TestOptionalTokenValidation(t *testing.T) {
+	dir := t.TempDir()
+	caFile, lost := filepath.Join(dir, "ca.pem"), filepath.Join(dir, "lost.pem")
+	if err := os.WriteFile(caFile, []byte("certificate"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	verify := true
+	jira := func(edit func(*config.File, *config.Jira)) *config.File {
+		f := &config.File{Version: config.FileVersion, TLSVerify: &verify,
+			Jira: &config.Jira{URL: "https://jira.example", APIVersion: "10.7", CAFile: caFile}}
+		edit(f, f.Jira)
+		return f
+	}
+	bitbucket := func(edit func(*config.Bitbucket)) *config.File {
+		f := &config.File{Version: config.FileVersion, TLSVerify: &verify,
+			Bitbucket: &config.Bitbucket{URL: "https://git.example", ProjectKey: "APP", CAFile: caFile}}
+		edit(f.Bitbucket)
+		return f
+	}
+	negative := int64(-1)
+	for name, tc := range map[string]struct {
+		file *config.File
+		want string // part of the error; empty means that the document can be saved
+	}{
+		"Jira without token":      {jira(func(*config.File, *config.Jira) {}), ""},
+		"Jira blank token":        {jira(func(_ *config.File, j *config.Jira) { j.Token = " \t " }), ""},
+		"Bitbucket without token": {bitbucket(func(*config.Bitbucket) {}), ""},
+		"Bitbucket blank token":   {bitbucket(func(b *config.Bitbucket) { b.Token = " \t " }), ""},
+		"both without token": {jira(func(f *config.File, _ *config.Jira) {
+			f.Bitbucket = &config.Bitbucket{URL: "https://git.example", ProjectKey: "APP"}
+		}), ""},
+		"Jira CA file lost":      {jira(func(_ *config.File, j *config.Jira) { j.CAFile = lost }), "JIRA_CA_FILE"},
+		"Bitbucket CA file lost": {bitbucket(func(b *config.Bitbucket) { b.CAFile = lost }), "BITBUCKET_CA_FILE"},
+		"Jira URL":               {jira(func(_ *config.File, j *config.Jira) { j.URL = "ftp://jira.example" }), `"jira.url"`},
+		"Jira version":           {jira(func(_ *config.File, j *config.Jira) { j.APIVersion = "9" }), `"jira.apiVersion"`},
+		"legacy Jira with token": {jira(func(_ *config.File, j *config.Jira) { j.APIVersion, j.Token = "legacy", jiraToken }), `"jira.token" is only for`},
+		"10.7 with password":     {jira(func(_ *config.File, j *config.Jira) { j.Password = password }), `"jira.password"`},
+		"no project key":         {bitbucket(func(b *config.Bitbucket) { b.ProjectKey = "" }), `"bitbucket.projectKey"`},
+		"shared limit":           {jira(func(f *config.File, _ *config.Jira) { f.ConnectTimeout = "soon" }), "ATLASSIAN_CONNECT_TIMEOUT"},
+		"attachment limit":       {jira(func(_ *config.File, j *config.Jira) { j.MaxAttachmentBytes = &negative }), "JIRA_MAX_ATTACHMENT_BYTES"},
+		"fault beside a tokenless Jira": {jira(func(f *config.File, _ *config.Jira) {
+			f.Bitbucket = &config.Bitbucket{URL: "https://git.example", Token: bbToken}
+		}), `"bitbucket.projectKey"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			before, err := json.Marshal(tc.file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = validate(tc.file)
+			switch {
+			case tc.want == "" && err != nil:
+				t.Errorf("cannot save: %v", err)
+			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+				t.Errorf("error %v, want %s", err, tc.want)
+			}
+			if after, err := json.Marshal(tc.file); err != nil || string(after) != string(before) {
+				t.Error("validation changed the document")
+			}
+		})
+	}
+}
+
+// The closing text names each product without its token and suggests only a request that works.
+func TestOptionalTokenClosingAdvice(t *testing.T) {
+	const (
+		flaky  = "unchecked-token-sentinel"
+		jiraEx = "Show my open Jira issues."
+		wikiEx = "List the Confluence spaces."
+		gitEx  = "List the open pull requests in <repository>."
+	)
+	note := func(product string) string {
+		return "\n" + product + " will not work without a token. Run setup again to add one.\nThen reopen your agents. The server reads settings only at startup.\n"
+	}
+	jira := func(fields string) string { return `"jira":{"url":"%s/jira",` + fields + `}` }
+	bitbucket := func(token string) string {
+		return `"bitbucket":{"url":"%s/git","projectKey":"APP","token":"` + token + `","userSlug":"lee"}`
+	}
+	noJira, noBitbucket := jira(`"apiVersion":"10.7"`), bitbucket("")
+	wiki := `"confluence":{"url":"%s/wiki","username":"lee","password":"` + password + `"}`
+	skip := ask(skipPrompt, "")
+	for name, tc := range map[string]struct {
+		products []string
+		signIn   []step
+		noAgents bool
+		missing  []string
+		example  string
+	}{
+		"both missing":            {products: []string{noJira, noBitbucket}, signIn: []step{skip, skip}, missing: []string{"Jira", "Bitbucket"}},
+		"both missing, no agents": {products: []string{noJira, noBitbucket}, signIn: []step{skip, skip}, noAgents: true, missing: []string{"Jira", "Bitbucket"}},
+		"Bitbucket usable":        {products: []string{noJira, bitbucket(bbToken)}, signIn: []step{skip}, missing: []string{"Jira"}, example: gitEx},
+		"Confluence first":        {products: []string{noJira, wiki, bitbucket(bbToken)}, signIn: []step{skip}, missing: []string{"Jira"}, example: wikiEx},
+		"unchecked Bitbucket":     {products: []string{noJira, bitbucket(flaky)}, signIn: []step{skip, ask("Choose [1]: ", "2")}, missing: []string{"Jira"}, example: gitEx},
+		"legacy Jira": {products: []string{jira(`"apiVersion":"legacy"`), noBitbucket},
+			signIn: []step{ask("User name (press Enter to sign in later): ", ""), skip}, missing: []string{"Bitbucket"}, example: jiraEx},
+		"Jira usable": {products: []string{jira(`"apiVersion":"10.7","token":"` + jiraToken + `"`), noBitbucket},
+			signIn: []step{skip}, missing: []string{"Bitbucket"}, example: jiraEx},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w, srv := newWorld(t), newFakeServer(t, false)
+			w.secrets = []string{flaky}
+			srv.override = func(rw http.ResponseWriter, r *http.Request) bool {
+				if r.Header.Get("Authorization") != "Bearer "+flaky {
+					return false
+				}
+				rw.WriteHeader(http.StatusInternalServerError)
+				return true
+			}
+			w.saveSettings(`{"version":1,"tlsVerify":false,` + strings.ReplaceAll(strings.Join(tc.products, ","), "%s", srv.URL) + `}`)
+			steps := script([]step{ask(listPrompt, "")}, tc.signIn)
+			if tc.noAgents {
+				steps = append(steps, ask("(none = no agents): ", "none"))
+			} else {
+				w.found = []string{"codex"}
+			}
+			code, screen := w.run(script(append(steps, ask(savePrompt, "")), pathAnswer("n"))...)
+			if code != 0 {
+				t.Fatalf("exit %d\n%s", code, screen)
+			}
+			for _, product := range []string{"Jira", "Bitbucket"} {
+				want := 0
+				if slices.Contains(tc.missing, product) {
+					want = 1
+				}
+				if n := strings.Count(screen, note(product)); n != want {
+					t.Errorf("%s note shown %d times, want %d\n%s", product, n, want, screen)
+				}
+			}
+			if len(tc.missing) == 2 && strings.Index(screen, note("Jira")) > strings.Index(screen, note("Bitbucket")) {
+				t.Errorf("notes are not in product order\n%s", screen)
+			}
+			if tc.noAgents {
+				has(t, screen, "\nDone.\n")
+			} else {
+				done := "\nDone. Next:\n  1. Close and reopen Codex.\n"
+				if tc.example != "" {
+					done += "  2. Ask your agent: \"" + tc.example + "\"\n"
+				}
+				has(t, screen, done+"To change settings later, ")
+			}
+			if tc.noAgents || tc.example == "" {
+				lacks(t, screen, "Ask your agent:")
+			}
+			lacks(t, screen, "Bitbucket has no saved password")
+			if name == "legacy Jira" {
+				has(t, screen, "\nJira has no saved password. Ask your agent to sign in to Jira, or\nrun setup again to save a password.\n")
+			} else {
+				lacks(t, screen, "has no saved password")
+			}
+		})
 	}
 }
 

@@ -44,7 +44,7 @@ const (
 	pending   signInState = iota
 	signedIn              // the server accepted the credential
 	unchecked             // the user continued after a failed check
-	skipped               // the user signs in later through an agent
+	skipped               // the user left the credential out
 )
 
 // product is one Atlassian server and its credential. An empty url means that it is not used.
@@ -71,6 +71,11 @@ type product struct {
 
 func (p *product) usesToken() bool {
 	return p.name == bitbucketName || p.name == jiraName && p.version == tokenVersion
+}
+
+// lacksToken reports whether the server will disable this product until setup saves a token.
+func (p *product) lacksToken() bool {
+	return p.usesToken() && p.secret == ""
 }
 
 func (p *product) secretName() string {
@@ -260,8 +265,22 @@ func (s *session) file() *config.File {
 	return &f
 }
 
-// validate applies every rule that the server applies at startup.
-func validate(f *config.File) error {
+// validate applies every rule that the server applies at startup, except that a token may be
+// missing. A missing token would hide the other errors of its module, so a copy gets a placeholder.
+func validate(original *config.File) error {
+	const placeholder = "placeholder"
+	checked := *original
+	f := &checked
+	if f.Jira != nil && f.Jira.APIVersion == tokenVersion && strings.TrimSpace(f.Jira.Token) == "" {
+		withToken := *f.Jira
+		withToken.Token = placeholder
+		f.Jira = &withToken
+	}
+	if f.Bitbucket != nil && strings.TrimSpace(f.Bitbucket.Token) == "" {
+		withToken := *f.Bitbucket
+		withToken.Token = placeholder
+		f.Bitbucket = &withToken
+	}
 	if problems := f.ModuleErrors(); len(problems) > 0 {
 		return problems[0]
 	}

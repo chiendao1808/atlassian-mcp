@@ -66,12 +66,13 @@ func TestRejectedCredential(t *testing.T) {
 		ask("Token (press Enter for other options): ", ""),
 		ask("Choose [1]: ", "2"),
 		ask(listPrompt, ""),
-		ask("Token: ", ""),
-		ask("Choose [1]: ", "3"),
+		ask("Token: ", "bad-token"),
+		ask("Token (press Enter for other options): ", ""),
+		ask(tokenMenu, "4"),
 	)
 	has(t, screen,
 		"Checking ... Rejected (401). The token may be wrong, expired or revoked.\n",
-		"\n  1. Enter the token again\n  2. Change settings\n  3. Stop without saving\n  Choose [1]: ",
+		tokenMenu,
 		"Setup stopped. No settings were saved.\n",
 	)
 	if n := strings.Count(screen, "> Personal Access Token."); n < 3 {
@@ -79,6 +80,357 @@ func TestRejectedCredential(t *testing.T) {
 	}
 	if code != 130 || w.read(w.settings()) != "" {
 		t.Fatalf("exit %d", code)
+	}
+}
+
+// An initial Enter or spaces leaves a token out: no menu, no request and no second question, and
+// the file keeps every other value.
+func TestOptionalTokenSkipAndSave(t *testing.T) {
+	for name, tc := range map[string]struct {
+		manual          bool // typed addresses with TLS verification off, else a template and CA files
+		jira, bitbucket string
+		missing         []string
+	}{
+		"template, both left out":    {jira: "", bitbucket: "   ", missing: []string{"jira.token", "bitbucket.token"}},
+		"template, Jira left out":    {jira: "", bitbucket: bbToken, missing: []string{"jira.token"}},
+		"manual, Bitbucket left out": {manual: true, jira: jiraToken, bitbucket: "   ", missing: []string{"bitbucket.token"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w, srv := newWorld(t), newFakeServer(t, !tc.manual)
+			w.found = []string{"codex"}
+			jiraURL, bbURL := srv.URL+"/jira", srv.URL+"/git"
+			caFile := ""
+			var steps []step
+			if tc.manual {
+				steps = []step{
+					ask(templateAsk, ""), ask("Jira URL: ", jiraURL), ask("[10.7]: ", ""), ask("Confluence URL: ", ""),
+					ask("Bitbucket URL: ", bbURL), ask("project key: ", "APP"), ask(listPrompt, ""),
+				}
+			} else {
+				caFile = filepath.Join(w.home, "ca.pem")
+				w.write(caFile, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})))
+				team := w.template(`{"version":1,"tlsVerify":true,"jira":{"url":"` + jiraURL + `","apiVersion":"10.7"},"bitbucket":{"url":"` + bbURL + `","projectKey":"APP"}}`)
+				steps = []step{
+					ask(templateAsk, team),
+					ask(listPrompt, "3"), ask("[system default]: ", caFile),
+					ask(listPrompt, "7"), ask("[system default]: ", caFile),
+					ask(listPrompt, ""),
+				}
+			}
+			code, screen := w.run(script(steps, []step{
+				ask(skipPrompt, tc.jira),
+				ask(skipPrompt, tc.bitbucket),
+				ask(savePrompt, "3"), ask("Bitbucket user (none = leave empty)", "lee"),
+				ask(savePrompt, "4"), ask(listPrompt, ""), // back through unchanged settings
+				ask(savePrompt, ""),
+			}, pathAnswer("n"))...)
+
+			blocks := []string{
+				"Jira (" + jiraURL + ")\n  Get a token in Jira: your avatar > Profile > Personal access tokens.\n" + skipPrompt,
+				"Bitbucket (" + bbURL + ")\n  Get a token in Bitbucket: your avatar > Manage account > Personal Access Token.\n" +
+					"  To work on pull requests, the token needs Repository write.\n" + skipPrompt,
+			}
+			entered := 0
+			for i, answer := range []string{tc.jira, tc.bitbucket} {
+				if strings.TrimSpace(answer) == "" {
+					has(t, screen, blocks[i]+stars(answer)+"\n"+skipLine)
+				} else {
+					entered++
+					has(t, screen, blocks[i]+stars(answer)+"\n  Checking ... ")
+				}
+			}
+			lacks(t, screen, "Choose [1]", "Not checked:", "saved password", "sign in to")
+			if n, m := strings.Count(screen, "  Token: "), strings.Count(screen, skipLine); n != 2 || m != len(tc.missing) {
+				t.Errorf("%d token questions and %d skip lines\n%s", n, m, screen)
+			}
+			if n := len(srv.seen()); code != 0 || n != entered || w.read(filepath.Join(w.home, ".codex", "config.toml")) == "" {
+				t.Fatalf("exit %d, %d requests\n%s", code, n, screen)
+			}
+			verify, ca := "false", ""
+			if !tc.manual {
+				verify, ca = "true", `,"caFile":`+quoted(caFile)
+			}
+			jiraField := ""
+			if token := strings.TrimSpace(tc.jira); token != "" {
+				jiraField = `,"token":"` + token + `"`
+			}
+			w.wantSettings(`{"version":1,"tlsVerify":` + verify +
+				`,"jira":{"url":"` + jiraURL + `","apiVersion":"10.7"` + jiraField + ca +
+				`},"bitbucket":{"url":"` + bbURL + `","projectKey":"APP","token":"` + strings.TrimSpace(tc.bitbucket) + `","userSlug":"lee"` + ca + `}}`)
+			w.savedWithout(tc.missing...)
+		})
+	}
+}
+
+// After a rejection the user can enter another token or leave it out. Neither the rejected token nor
+// the saved one that it replaced is saved, and stopping writes nothing.
+func TestOptionalTokenAfterRejection(t *testing.T) {
+	const stale, bad = "stale-token-sentinel", "rejected-token-sentinel"
+	jiraOnly := func(url, token string) string {
+		return `{"version":1,"tlsVerify":false,"jira":{"url":"` + url + `","apiVersion":"10.7"` + token + `}}`
+	}
+	noAgents := script([]step{ask("(none = no agents): ", "none"), ask(savePrompt, "")}, pathAnswer("n"))
+	setup := func(t *testing.T) (*world, *fakeServer) {
+		t.Parallel()
+		w, srv := newWorld(t), newFakeServer(t, false)
+		w.secrets = []string{stale, bad}
+		return w, srv
+	}
+	forbid := func(srv *fakeServer) {
+		srv.override = func(rw http.ResponseWriter, r *http.Request) bool {
+			if r.Header.Get("Authorization") != "Bearer "+bad {
+				return false
+			}
+			rw.WriteHeader(http.StatusForbidden)
+			return true
+		}
+	}
+
+	t.Run("saved token, 401", func(t *testing.T) {
+		w, srv := setup(t)
+		w.saveSettings(jiraOnly(srv.URL, `,"token":"`+stale+`"`))
+		code, screen := w.run(script([]step{ask(listPrompt, ""), ask(tokenRetry, ""), ask(tokenMenu, "3")}, noAgents)...)
+		// A saved token was not typed in this run, so the plain text warning precedes the retry.
+		paste := ""
+		if onWindows {
+			paste = " Right-click to paste."
+		}
+		has(t, screen, "Rejected (401). The token may be wrong, expired or revoked.\n"+
+			"Warning: Credentials are saved as plain text. Any program you run can read them.\nFile: "+w.settings()+
+			"\nWhat you type or paste shows as *."+paste+"\n"+tokenRetry+"\n"+tokenMenu+"3\n"+skipLine)
+		lacks(t, screen, "Not checked:")
+		if n := len(srv.seen()); code != 0 || n != 1 {
+			t.Fatalf("exit %d, %d requests\n%s", code, n, screen)
+		}
+		w.wantSettings(jiraOnly(srv.URL, ""))
+		w.savedWithout("jira.token")
+	})
+
+	t.Run("replacement, 403", func(t *testing.T) {
+		w, srv := setup(t)
+		forbid(srv)
+		w.saveSettings(savedDoc(srv.URL))
+		code, screen := w.run(script([]step{
+			ask(listPrompt, "7"), ask(listPrompt, ""),
+			ask("New Bitbucket token (press Enter to keep the saved one): ", bad),
+			ask(tokenRetry, ""), ask(tokenMenu, "3"),
+		}, noAgents)...)
+		has(t, screen, "Rejected (403). The token may be wrong, expired or revoked.\n", tokenMenu+"3\n"+skipLine)
+		if n := strings.Count(screen, "> Personal Access Token."); n != 2 {
+			t.Errorf("Bitbucket token help shown %d times, want at both token questions", n)
+		}
+		for _, request := range srv.seen() {
+			if strings.HasSuffix(request, " Bearer "+bbToken) {
+				t.Error("the replaced token was sent")
+			}
+		}
+		if code != 0 {
+			t.Fatalf("exit %d\n%s", code, screen)
+		}
+		w.wantSettings(strings.Replace(savedDoc(srv.URL), `"token":"`+bbToken+`"`, `"token":""`, 1))
+		w.savedWithout("bitbucket.token")
+	})
+
+	// Leaving the token out after a rejected replacement removes the saved token for good: it does
+	// not come back when the address changes and returns.
+	t.Run("rejected replacement, address changed and restored", func(t *testing.T) {
+		for name, tc := range map[string]struct {
+			tokenRow, urlRow, path, prompt, old, saved, field string
+		}{
+			"Jira": {tokenRow: "3", urlRow: "1", path: "/jira", prompt: "New Jira token (press Enter to keep the saved one): ",
+				old: jiraToken, saved: `,"token":"` + jiraToken + `"`, field: "jira.token"},
+			"Bitbucket": {tokenRow: "7", urlRow: "5", path: "/git", prompt: "New Bitbucket token (press Enter to keep the saved one): ",
+				old: bbToken, saved: bbToken, field: "bitbucket.token"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				w, srv := setup(t)
+				other := newFakeServer(t, false)
+				w.saveSettings(savedDoc(srv.URL))
+				original, changed := srv.URL+tc.path, other.URL+tc.path
+				code, screen := w.run(script([]step{
+					ask(listPrompt, tc.tokenRow), ask(listPrompt, ""),
+					ask(tc.prompt, bad),
+					ask(tokenRetry, ""), ask(tokenMenu, "3"),
+					ask("(none = no agents): ", "none"),
+					ask(savePrompt, "4"), ask(listPrompt, tc.urlRow), ask("["+original+"]: ", changed), ask(listPrompt, ""),
+					ask(skipPrompt, ""),
+					ask(savePrompt, "4"), ask(listPrompt, tc.urlRow), ask("["+changed+"]: ", original), ask(listPrompt, ""),
+					ask(skipPrompt, ""), // asked again, so nothing was restored
+					ask(savePrompt, ""),
+				}, pathAnswer("n"))...)
+				if code != 0 || len(other.seen()) != 0 {
+					t.Fatalf("exit %d, %d requests to the changed address\n%s", code, len(other.seen()), screen)
+				}
+				for _, request := range srv.seen() {
+					if strings.HasSuffix(request, " Bearer "+tc.old) {
+						t.Error("the replaced token was sent")
+					}
+				}
+				w.wantSettings(strings.Replace(savedDoc(srv.URL), tc.saved, "", 1))
+				w.savedWithout(tc.field)
+			})
+		}
+	})
+
+	t.Run("retry and settings, then leave it out", func(t *testing.T) {
+		w, srv := setup(t)
+		forbid(srv)
+		team := w.template(`{"version":1,"jira":{"url":"` + srv.URL + `","apiVersion":"10.7"}}`)
+		code, screen := w.run(script([]step{
+			ask(templateAsk, team), ask(listPrompt, ""),
+			ask("Token: ", bad),
+			ask(tokenRetry, ""), ask(tokenMenu, ""), // Enter retries
+			ask(tokenRetry, ""), ask(tokenMenu, "1"),
+			ask(tokenRetry, ""), ask(tokenMenu, "2"),
+			ask(listPrompt, ""),
+			ask(skipPrompt, ""),
+		}, noAgents)...)
+		has(t, screen, skipPrompt+"\n"+skipLine)
+		if n := len(srv.seen()); code != 0 || n != 1 {
+			t.Fatalf("exit %d, %d requests\n%s", code, n, screen)
+		}
+		w.savedWithout("jira.token")
+	})
+
+	const jiraProbe, bbProbe = "/jira/rest/api/2/myself Bearer ", "/git/rest/api/1.0/dashboard/pull-requests Bearer "
+	for name, tc := range map[string]struct {
+		accepted, rejection string
+		steps               []step
+		probes              []string
+	}{
+		"saved Jira token, 401, then accepted": {
+			accepted: jiraToken, rejection: "Rejected (401). ",
+			steps:  []step{ask(listPrompt, ""), ask(tokenRetry, ""), ask(tokenMenu, ""), ask(tokenRetry, jiraToken)},
+			probes: []string{jiraProbe + stale, jiraProbe + jiraToken, bbProbe + bbToken},
+		},
+		"Bitbucket replacement, 403, then accepted": {
+			accepted: bbToken, rejection: "Rejected (403). ",
+			steps: []step{
+				ask(listPrompt, "7"), ask(listPrompt, ""),
+				ask("New Bitbucket token (press Enter to keep the saved one): ", bad),
+				ask(tokenRetry, ""), ask(tokenMenu, "1"), ask(tokenRetry, bbToken),
+			},
+			probes: []string{jiraProbe + jiraToken, bbProbe + bad, bbProbe + bbToken},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, srv := setup(t)
+			forbid(srv)
+			w.saveSettings(strings.Replace(savedDoc(srv.URL), tc.accepted, stale, 1))
+			code, screen := w.run(script(tc.steps, noAgents)...)
+			has(t, screen, tc.rejection)
+			if got := srv.seen(); !slices.Equal(got, tc.probes) {
+				t.Errorf("%d requests, want %d: the rejected token, then the accepted one, never a replaced one", len(got), len(tc.probes))
+			}
+			if code != 0 {
+				t.Fatalf("exit %d\n%s", code, screen)
+			}
+			w.wantSettings(savedDoc(srv.URL))
+			w.saved()
+		})
+	}
+
+	for name, saved := range map[string]bool{"stop, saved file": true, "stop, no file": false} {
+		t.Run(name, func(t *testing.T) {
+			w, srv := setup(t)
+			forbid(srv)
+			var steps []step
+			ending := "Setup stopped. No settings were saved.\n"
+			if saved {
+				w.saveSettings(jiraOnly(srv.URL, `,"token":"`+stale+`"`))
+				steps = []step{ask(listPrompt, "")}
+				ending = "Setup stopped. Your earlier settings were not changed.\n"
+			} else {
+				team := w.template(`{"version":1,"jira":{"url":"` + srv.URL + `","apiVersion":"10.7"}}`)
+				steps = []step{ask(templateAsk, team), ask(listPrompt, ""), ask("Token: ", bad)}
+			}
+			before := w.read(w.settings())
+			code, screen := w.run(append(steps, ask(tokenRetry, ""), ask(tokenMenu, "4"))...)
+			has(t, screen, ending)
+			lacks(t, screen, skipLine)
+			if code != 130 || w.read(w.settings()) != before {
+				t.Fatalf("exit %d\n%s", code, screen)
+			}
+		})
+	}
+}
+
+// A rerun of tokenless settings offers and asks again, and an old token never follows a changed
+// address.
+func TestOptionalTokenRerun(t *testing.T) {
+	const envJira, envBitbucket = "environment-jira-sentinel", "environment-bitbucket-sentinel"
+
+	t.Run("declined offers", func(t *testing.T) {
+		t.Parallel()
+		w, srv := newWorld(t), newFakeServer(t, false)
+		w.secrets = []string{envJira, envBitbucket}
+		w.env["JIRA_BASE_URL"], w.env["JIRA_ACCESS_TOKEN"] = srv.URL+"/jira", envJira
+		w.env["BITBUCKET_BASE_URL"], w.env["BITBUCKET_BEARER_TOKEN"] = srv.URL+"/git", envBitbucket
+		doc := func(jira, bitbucket string) string {
+			return `{"version":1,"tlsVerify":false,"jira":{"url":"` + srv.URL + `/jira","apiVersion":"10.7"` + jira +
+				`},"bitbucket":{"url":"` + srv.URL + `/git","projectKey":"APP","token":"` + bitbucket + `","userSlug":"lee"}}`
+		}
+		w.saveSettings(doc("", ""))
+		rerun := func(jira, bitbucket string) string {
+			t.Helper()
+			code, screen := w.run(script([]step{
+				ask(listPrompt, ""),
+				ask("Use it? [Y/n]: ", "n"), ask(skipPrompt, jira),
+				ask("Use it? [Y/n]: ", "n"), ask(skipPrompt, bitbucket),
+				ask("(none = no agents): ", "none"), ask(savePrompt, ""),
+			}, pathAnswer("n"))...)
+			settings, _, _ := strings.Cut(screen, "Step 2 of 3")
+			lacks(t, settings, "****", "Jira token ", "Bitbucket token ", "Cannot")
+			has(t, screen, "  Found JIRA_ACCESS_TOKEN in your environment for this URL.\n",
+				"  Found BITBUCKET_BEARER_TOKEN in your environment for this URL.\n")
+			if code != 0 {
+				t.Fatalf("exit %d\n%s", code, screen)
+			}
+			return screen
+		}
+
+		rerun("", "")
+		if n := len(srv.seen()); n != 0 {
+			t.Fatalf("%d requests without a token", n)
+		}
+		w.wantSettings(doc("", ""))
+
+		rerun(jiraToken, bbToken)
+		want := []string{"/jira/rest/api/2/myself Bearer " + jiraToken, "/git/rest/api/1.0/dashboard/pull-requests Bearer " + bbToken}
+		if got := srv.seen(); !slices.Equal(got, want) {
+			t.Errorf("%d requests, want one with each typed token", len(got))
+		}
+		w.wantSettings(doc(`,"token":"`+jiraToken+`"`, bbToken))
+		w.saved()
+	})
+
+	for name, restore := range map[string]bool{"changed address left out": false, "original address restored": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w, srv, other := newWorld(t), newFakeServer(t, false), newFakeServer(t, false)
+			w.saveSettings(savedDoc(srv.URL))
+			original, changed := srv.URL+"/jira", other.URL+"/jira"
+			steps := []step{
+				ask(listPrompt, "1"), ask("["+original+"]: ", changed), ask(listPrompt, ""),
+				ask(skipPrompt, ""),
+				ask("(none = no agents): ", "none"),
+			}
+			if restore {
+				steps = append(steps, ask(savePrompt, "4"), ask(listPrompt, "1"), ask("["+changed+"]: ", original), ask(listPrompt, ""))
+			}
+			code, screen := w.run(script(append(steps, ask(savePrompt, "")), pathAnswer("n"))...)
+			if n := len(other.seen()); code != 0 || n != 0 {
+				t.Fatalf("exit %d, %d requests to the changed address\n%s", code, n, screen)
+			}
+			if restore {
+				w.wantSettings(savedDoc(srv.URL))
+				w.saved()
+				return
+			}
+			w.wantSettings(strings.Replace(savedDoc(srv.URL), original+`","apiVersion":"10.7","token":"`+jiraToken+`"`, changed+`","apiVersion":"10.7"`, 1))
+			w.savedWithout("jira.token")
+		})
 	}
 }
 

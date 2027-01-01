@@ -4,8 +4,6 @@
 
 ## Install
 
-> **Temporary note:** the install commands below need the first release after `v1.1.0`. Until it is published, they answer 404. For now, read [Before you run setup](#before-you-run-setup), then [build from source](#build-from-source).
-
 **Windows** (PowerShell):
 
 ```powershell
@@ -132,7 +130,7 @@ go build -o ~/.local/bin/atlassian-mcp ./cmd/atlassian-mcp
 ~/.local/bin/atlassian-mcp setup
 ```
 
-To update this build, close your agents, run `git pull` and then the `go build` command again. When the next release is published, you can use the [install command](#install) instead. It replaces this build and keeps your settings. A source build always shows version `0.1.0`.
+To update this build, close your agents, run `git pull` and then the `go build` command again. You can also change to the published program with the [install command](#install). It replaces this build and keeps your settings. A source build always shows version `0.1.0`.
 
 To run the tests, use `go test ./...`. See also [architecture](docs/architecture.md) and [design decisions](docs/decisions/README.md).
 
@@ -219,7 +217,7 @@ Take secrets from a secret store. Never put them in a URL, a command line or a c
 
 ### Move from the old installers
 
-`scripts/install-from-remote.sh` and `scripts/install-from-remote.ps1` are deprecated. They still work in the first release with setup and will be removed in the one after it. `install-from-remote.sh --help` lists all options. The PowerShell options have the same names in PowerShell style, for example `-EnableJira` for `--enable-jira`.
+`scripts/install-from-remote.sh` and `scripts/install-from-remote.ps1` are deprecated. They still work in `v1.1.1` and will be removed in the release after it. `install-from-remote.sh --help` lists all options. The PowerShell options have the same names in PowerShell style, for example `-EnableJira` for `--enable-jira`.
 
 1. Install the new version and run setup. It replaces the entries of the old installer and offers to reuse the credentials in your environment variables.
 2. Setup never removes environment variables. At the end it prints how to remove them. Keep them if another tool uses them.
@@ -248,7 +246,7 @@ Debian packages are temporarily disabled. ARM, macOS, Docker, RPM, package repos
 
 ## Changelog
 
-### Unreleased
+### v1.1.1
 
 - Added the one-command installers `install.ps1` and `install.sh`, `atlassian-mcp setup` and `atlassian-mcp --config PATH`.
 - **Breaking:** all clients block redirects that change scheme, host or port. Set each base URL to its final address, including HTTPS.

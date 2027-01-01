@@ -44,4 +44,4 @@ Tradeoffs:
 
 ## Follow-Up
 
-- Remove both `install-from-remote` scripts and their tests in the release after the first one with setup.
+- Done in `v1.1.2`: both `install-from-remote` scripts and their tests are removed. Setup still replaces their entries.

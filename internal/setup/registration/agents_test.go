@@ -93,6 +93,23 @@ func entry(t *testing.T, path string) map[string]any {
 	return e
 }
 
+// checkEntry requires the atlassian entry of a file to hold exactly the documented fields of agent a.
+func checkEntry(t *testing.T, path string, a Agent, command string) {
+	t.Helper()
+	want := map[string]any{"command": command, "args": wantArgs}
+	switch a {
+	case Cursor, OMP:
+		want["type"] = "stdio"
+	case Kiro:
+		want["disabled"] = false
+	}
+	got, _ := json.Marshal(entry(t, path))
+	expected, _ := json.Marshal(want)
+	if string(got) != string(expected) {
+		t.Fatalf("entry %s, want %s", got, expected)
+	}
+}
+
 // REQ-022 and REQ-023: the documented file of each agent and scope, with exactly these fields.
 func TestRegisteredEntries(t *testing.T) {
 	files := map[Agent][2]string{
@@ -101,7 +118,6 @@ func TestRegisteredEntries(t *testing.T) {
 		Kiro:   {".kiro/settings/mcp.json", ".kiro/settings/mcp.json"},
 		OMP:    {".omp/agent/mcp.json", ".omp/mcp.json"},
 	}
-	extra := map[Agent]map[string]any{Cursor: {"type": "stdio"}, OMP: {"type": "stdio"}, Kiro: {"disabled": false}}
 	for _, a := range Agents {
 		for scope, name := range []string{"user", "project"} {
 			if a == ClaudeCode && scope == 0 {
@@ -125,15 +141,7 @@ func TestRegisteredEntries(t *testing.T) {
 				if c := apply(t, s, a, project); c.State != Missing || c.Path != path {
 					t.Fatalf("state %v path %q, want a new entry in %q", c.State, c.Path, path)
 				}
-				want := map[string]any{"command": command, "args": wantArgs}
-				for k, v := range extra[a] {
-					want[k] = v
-				}
-				got, _ := json.Marshal(entry(t, path))
-				expected, _ := json.Marshal(want)
-				if string(got) != string(expected) {
-					t.Fatalf("entry %s, want %s", got, expected)
-				}
+				checkEntry(t, path, a, command)
 				before := read(t, path)
 				if c := apply(t, s, a, project); c.State != Current || read(t, path) != before {
 					t.Fatalf("second run: state %v, file changed=%t", c.State, read(t, path) != before)
@@ -168,6 +176,42 @@ func TestUnrelatedContentIsPreserved(t *testing.T) {
 	}
 	if e := entry(t, codex); e["command"] != s.Executable {
 		t.Fatalf("entry %v", e)
+	}
+
+	// Setup may change only the text between head and tail: a new or the replaced atlassian entry.
+	ompHead := `{
+  "$schema": "https://example.invalid/mcp-schema.json",
+  "enabledServers": ["other"],
+  "disabledServers": ["muted"],
+  "note": "Đặng Văn – café ✓",
+  "mcpServers": {
+    "other": { "command": "other-server", "args": ["--label", "tiếng Việt", "second", "2025-01-02T03:04:05.000+07:00"] }`
+	ompTail := "\n  }\n}\n"
+	for name, tc := range map[string]struct {
+		agent           Agent
+		head, old, tail string
+	}{
+		"omp insert":  {OMP, ompHead, "", ompTail},
+		"omp replace": {OMP, ompHead + ",\n    \"atlassian\": ", `{"type": "stdio", "command": "/somewhere/else", "args": []}`, ompTail},
+		"kiro insert": {Kiro, `{
+  "mcpServers": {
+    "another-server": {
+      "command": "existing"
+    }`, "", "\n  },\n  \"customSetting\": true\n}\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := s.path(tc.agent, "")
+			write(t, path, tc.head+tc.old+tc.tail)
+			apply(t, s, tc.agent, "")
+			got := read(t, path)
+			if !strings.HasPrefix(got, tc.head) || !strings.HasSuffix(got, tc.tail) {
+				t.Fatalf("other text changed:\n%s", got)
+			}
+			if strings.Count(got, `"atlassian"`) != 1 {
+				t.Fatalf("want one atlassian entry:\n%s", got)
+			}
+			checkEntry(t, path, tc.agent, s.Executable)
+		})
 	}
 }
 

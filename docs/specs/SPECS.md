@@ -19,16 +19,8 @@ https://github.com/chiendao1808/atlassian-mcp/releases/latest/download/install.p
 https://github.com/chiendao1808/atlassian-mcp/releases/latest/download/install.sh
 ```
 
-The deprecated installers stay at these addresses for one transition release, see [ADR-0008](../decisions/0008-file-config-and-setup.md):
-
-```text
-https://raw.githubusercontent.com/chiendao1808/atlassian-mcp/<ref>/scripts/install-from-remote.sh
-https://raw.githubusercontent.com/chiendao1808/atlassian-mcp/<ref>/scripts/install-from-remote.ps1
-```
-
 Rules:
 
-- `<ref>` must resolve to a branch, release tag, or commit SHA containing both deprecated installer files.
 - These URLs identify the repository containing the MCP source; they are not the Bitbucket Server endpoint.
 - Bitbucket Server settings continue to use explicit names such as `BITBUCKET_BASE_URL`, `BITBUCKET_PROJECT_KEY`, and `BITBUCKET_BEARER_TOKEN`.
 
@@ -57,18 +49,17 @@ This is the pre-implementation plan. Only the final names below are valid. There
 | Go command | `cmd/atlassian-mcp` |
 | Binary | `atlassian-mcp` / `atlassian-mcp.exe` |
 | MCP server registration name | `atlassian` |
-| Unix wrapper | `atlassian-mcp-run`, written only by the deprecated Bash installer |
+| Unix wrapper | `atlassian-mcp-run`, written only by the old Bash installer, removed in v1.1.2; setup still recognizes its entries |
 | Setup command | `atlassian-mcp setup` |
 | Settings file | `~/.atlassian-mcp/credentials.json` |
 | Bash installer | `scripts/install.sh`, release file `install.sh` |
 | PowerShell installer | `scripts/install.ps1`, release file `install.ps1` |
 | Bash installer test | `tests/installer/install_test.sh` |
 | PowerShell installer test | `tests/installer/install.Tests.ps1` |
-| Deprecated installers | `scripts/install-from-remote.sh`, `scripts/install-from-remote.ps1` and their tests |
 
 ### 1.2 Compatibility surface
 
-Only the final names in this document are supported. The one exception is the pair of deprecated installers: all their options keep working in the first release with `atlassian-mcp setup`, each run prints a notice on `stderr`, and the next release removes them. They stop before any write when a Codex file already has an `atlassian` entry that they did not create, or gives `mcp_servers` an inline value.
+Only the final names in this document are supported. The old installers were removed in v1.1.2, see [ADR-0008](../decisions/0008-file-config-and-setup.md). Setup still recognizes and replaces their agent entries.
 
 ### 1.3 Source repository terminology
 
@@ -358,8 +349,6 @@ atlassian-mcp/
 ├── scripts/
 │   ├── install.sh
 │   ├── install.ps1
-│   ├── install-from-remote.sh
-│   ├── install-from-remote.ps1
 │   ├── verify-mcp.sh
 │   └── verify-mcp.ps1
 ├── tests/
@@ -376,9 +365,7 @@ atlassian-mcp/
 │   │   └── main_test.go
 │   └── installer/
 │       ├── install_test.sh
-│       ├── install.Tests.ps1
-│       ├── install-from-remote_test.sh
-│       └── install-from-remote.Tests.ps1
+│       └── install.Tests.ps1
 ├── docs/
 │   ├── architecture.md
 │   ├── bitbucket-tool-test-matrix.md
@@ -809,7 +796,7 @@ The registry is complete only when every tool has:
 
 ## 11. Installer interface: provider-neutral source repository
 
-This section is the original plan for the deprecated installers. `install.sh` has one option, `--release-tag TAG`, and `install.ps1` has `-ReleaseTag TAG`. All other settings belong to `atlassian-mcp setup`.
+This section is the original plan for the old installers, removed in v1.1.2. `install.sh` has one option, `--release-tag TAG`, and `install.ps1` has `-ReleaseTag TAG`. All other settings belong to `atlassian-mcp setup`.
 
 ### 11.1 Bash installer final interface
 
@@ -941,7 +928,7 @@ Documentation must state that `jira_authenticate` passes credentials through an 
 
 ## 13. Detailed implementation tasks
 
-These are the original tasks. Tasks 21 to 24 describe the deprecated installers. ADR-0008 replaces their rules on credential storage, installer names and piping the PowerShell installer into `iex`.
+These are the original tasks. Tasks 21 to 24 describe the old installers, removed in v1.1.2. ADR-0008 replaces their rules on credential storage, installer names and piping the PowerShell installer into `iex`.
 
 The 27 tasks below are self-contained. Each task ends with unit/contract tests, documentation updates for its behavior, and a focused commit. Do not combine independent tasks into one large change.
 
@@ -1600,15 +1587,11 @@ The 27 tasks below are self-contained. Each task ends with unit/contract tests, 
 <repository-root>/
 ├── scripts/
 │   ├── install.sh
-│   ├── install.ps1
-│   ├── install-from-remote.sh      (deprecated)
-│   └── install-from-remote.ps1     (deprecated)
+│   └── install.ps1
 └── tests/
     └── installer/
         ├── install_test.sh
-        ├── install.Tests.ps1
-        ├── install-from-remote_test.sh
-        └── install-from-remote.Tests.ps1
+        └── install.Tests.ps1
 ```
 
 Rules:
@@ -1616,7 +1599,6 @@ Rules:
 - Every release contains `install.sh` and `install.ps1` unchanged, with these exact names and with entries in the checksum file.
 - `install.ps1` must work with `irm <url> | iex` in Windows PowerShell 5.1 and must not close the user's window.
 - The installers resolve the latest release once, take the program and the checksum file from that tag, and check the hash before they run `--help` on the program.
-- The paths of the deprecated installers stay stable for the transition release.
 - No Jira username/password or Bitbucket token may appear in a raw URL, query string, installer argument, or committed repository file.
 
 ### Task 21 — Bash installer replacement
@@ -1812,14 +1794,14 @@ Rules:
 | Unit | Shared/module config, URL construction, Jira session store, Bitbucket pagination/version helpers, validators, redaction, truncation, refresh result composition |
 | HTTP contract | Exact Jira and all 27 Bitbucket tool method/path/query/header/body/status parsing against request-recording mock servers |
 | MCP protocol | Tool list, schema, annotations, stdio framing, structured results |
-| Installer | Download and checksum refusal, capability check, locked program, update without setup, PowerShell session survival; deprecated installers until removal |
+| Installer | Download and checksum refusal, capability check, locked program, update without setup, PowerShell session survival |
 | Setup | Dialogue, masked input, private storage, agent registration, all with isolated homes and local servers |
 | Internal staging smoke | Real Jira 6.4.14 and Bitbucket 5.10.2 compatibility |
 
 ### 14.2 Mandatory security invariants
 
 - Password sentinel never appears outside the transient authentication input object, the outbound Basic Auth operation and the private settings file.
-- No credential appears in an agent entry written by setup, in setup output or in logs. The deprecated installers still write credentials to the Codex file.
+- No credential appears in an agent entry written by setup, in setup output or in logs.
 - The settings file is readable by the current user only, checked before a credential is written and after the file is saved.
 - With `--config`, environment credentials are never used. Without it, the settings file is never opened.
 - A redirect to another scheme, host or port gets no request.
@@ -1926,7 +1908,7 @@ irm https://github.com/chiendao1808/atlassian-mcp/releases/latest/download/insta
 curl -fsSL https://github.com/chiendao1808/atlassian-mcp/releases/latest/download/install.sh | bash
 ```
 
-The [README](../../README.md#install) describes pinned releases, updates, CI and the deprecated installers. No example includes a real credential or server.
+The [README](../../README.md#install) describes pinned releases, updates, CI and the move from the old installers. No example includes a real credential or server.
 
 ---
 
@@ -1935,7 +1917,6 @@ The [README](../../README.md#install) describes pinned releases, updates, CI and
 - [ ] Binary and MCP product name are `atlassian-mcp`; server registration name is `atlassian`.
 - [ ] Every release contains `install.sh` and `install.ps1`, and the checksum file covers both programs and both scripts.
 - [ ] Root README starts with the install command for each system through `releases/latest/download/`.
-- [ ] The deprecated installers work in the transition release and print their notice on `stderr`.
 - [ ] No superseded draft alias exists.
 - [ ] Jira and Bitbucket can run independently or together.
 - [ ] A module configuration failure cannot block another valid module.
@@ -1957,7 +1938,7 @@ The [README](../../README.md#install) describes pinned releases, updates, CI and
 - [ ] Every Bitbucket tool has endpoint-level contract tests and requires `repositorySlug`.
 - [ ] Repository/branch, file/commit/diff, single-file commit, PR read/create/comment/review, and PR transition test suites pass.
 - [ ] Bitbucket pagination, response limits, diff truncation, no-secret logging, no-blind-retry, and PR optimistic-locking invariants pass.
-- [ ] Bash tests, ShellCheck, PowerShell Pester, and PSScriptAnalyzer pass.
+- [ ] Bash tests, ShellCheck, the PowerShell installer tests, and PSScriptAnalyzer pass.
 - [ ] MCP protocol tests prove stdout cleanliness.
 - [ ] Internal Jira 6.4.14 and Bitbucket 5.10.2 staging smoke tests pass.
 - [ ] Claude Code and Codex installation and approval behavior are verified on organizational versions.
@@ -1979,7 +1960,7 @@ The [README](../../README.md#install) describes pinned releases, updates, CI and
 | Transition names are duplicated | Medium | Exact match plus ambiguity error; prefer ID when known |
 | POST/PUT result is ambiguous after network failure | High | Conservative no-blind-retry mutation policy |
 | One module's config breaks the whole process | High | Per-module validation and registration isolation |
-| The deprecated installer runs after setup | Medium | It refuses a Codex file with an entry that it did not create |
+| A saved copy of an old installer or the v1.1.0 script runs after setup | Medium | It can add a second Codex entry and make the file invalid; the README and the Codex guide warn against it |
 | Old planning names reappear during implementation | Medium | Forbidden-name CI scan |
 
 ---

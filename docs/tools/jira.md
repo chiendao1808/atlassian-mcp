@@ -20,7 +20,7 @@ Jira settings:
 
 Run `atlassian-mcp setup` to enter these settings. It asks for the URL, the Jira version and the token, or for the user name and password with `legacy`, and checks them with your server. You can leave out the token and save the other settings, but the server then starts without the Jira 10.7 tools. To add the token, run setup again and reopen your agents. See the [README](../../README.md#setup). Setup does not ask for `jira.maxAttachmentBytes`; add it to the settings file yourself if you need it. Setup keeps a valid value.
 
-The old installers `install-from-remote.sh` and `install-from-remote.ps1` are deprecated. See [Move from the old installers](../../README.md#move-from-the-old-installers). Do not put a token in installer commands, URLs, logs or docs.
+The old installers `install-from-remote.sh` and `install-from-remote.ps1` were removed in `v1.1.2`. See [Move from the old installers](../../README.md#move-from-the-old-installers). Do not put a token in installer commands, URLs, logs or docs.
 
 Jira 10.7 registers these 36 canonical tools:
 

@@ -12,7 +12,7 @@ For all your projects, `command` is the full path of the program.
 
 The old installer saved credentials in `[mcp_servers.atlassian.env]`. Setup removes that table when it replaces the old entry. If a project file with a token was ever committed, revoke the token and create a new one.
 
-Do not run the old installer after setup. It stops when it finds an `atlassian` entry that it did not create, because a second table would make the file invalid.
+**Warning:** the old installers were removed in `v1.1.2`. After setup, do not run a saved copy or the `v1.1.0` script. It can add a second `atlassian` entry and make the file invalid.
 
 If you use environment variables instead of setup, Codex does not pass its own environment to MCP servers. List the variables in `[mcp_servers.atlassian.env]` and keep that file private.
 

@@ -224,13 +224,13 @@ Take secrets from a secret store. Never put them in a URL, a command line or a c
 
 ### Move from the old installers
 
-`scripts/install-from-remote.sh` and `scripts/install-from-remote.ps1` are deprecated. They still work in `v1.1.1` and will be removed in the release after it. `install-from-remote.sh --help` lists all options. The PowerShell options have the same names in PowerShell style, for example `-EnableJira` for `--enable-jira`.
+`install-from-remote.sh` and `install-from-remote.ps1` were removed in `v1.1.2`. Commands that download them from `main` no longer work. In a script, `curl ... | bash` can then install nothing and still report success. Replace these commands with the [install command](#install). In CI, use [environment variables](#environment-variables-and-ci) instead of setup.
 
-1. Install the new version and run setup. It replaces the entries of the old installer and offers to reuse the credentials in your environment variables.
-2. Setup never removes environment variables. At the end it prints how to remove them. Keep them if another tool uses them.
-3. The old installer saved tokens in the Codex file. If a project's `.codex/config.toml` was ever committed, revoke the token and create a new one.
+**Warning:** after setup, do not run a saved copy of an old installer or the `v1.1.0` script. It can add a second `atlassian` entry to the Codex file and make the file invalid. To go back to an old release, first [remove the entries from setup](#update-or-change-settings).
 
-Do not run an old installer after setup. If Codex already has an entry from setup, the old installer stops and changes nothing.
+1. Install the new version and run setup. It replaces the entries of the old installers and offers to reuse the credentials in your environment variables.
+2. Setup never removes environment variables. At the end it prints how to remove them. Follow these instructions only if no other tool needs the variables.
+3. The old installers saved tokens in the Codex file. If a project's `.codex/config.toml` was ever committed, revoke the token and create a new one.
 
 ### Tools
 
@@ -252,6 +252,11 @@ A checksum shows that a file was damaged or changed. It does not prove who publi
 Debian packages are temporarily disabled. ARM, macOS, Docker, RPM, package repositories and automatic updates are not supported.
 
 ## Changelog
+
+### v1.1.2
+
+- **Breaking:** removed `install-from-remote.sh` and `install-from-remote.ps1`. Commands that download them from `main` no longer work. Use the [install command](#install). Setup still replaces the entries of the old installers.
+- Setup can save the Jira 10.7 and Bitbucket settings without a token. The product works after you add the token.
 
 ### v1.1.1
 

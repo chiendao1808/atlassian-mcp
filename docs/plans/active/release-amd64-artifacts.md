@@ -23,6 +23,11 @@ On 2026-12-27 the release contract was extended for `atlassian-mcp setup`
 contains `install.ps1` and `install.sh`. The exact inventory is seven files. No
 hosted run has proven this contract yet.
 
+2027-01-01: `v1.1.2` removes the old installers `install-from-remote.sh` and
+`install-from-remote.ps1` with their tests. The checks of these files and the
+Pester runs below no longer apply, and the release notes announce the removal
+instead of the deprecation. The results below stay as history.
+
 ## Outcome
 
 Tags matching `v*` produce a draft GitHub release through GoReleaser, validate

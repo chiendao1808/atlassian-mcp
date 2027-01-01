@@ -77,7 +77,7 @@ release:
   draft: true
   replace_existing_draft: true
   header: |
-    Setup now saves a private plaintext file. All clients block redirects that change scheme, host or port. Set each base URL to its final address, including HTTPS. The old installers are deprecated for this release.
+    The old installers install-from-remote.sh and install-from-remote.ps1 are removed. Use install.ps1 or install.sh. Setup can now save Jira 10.7 and Bitbucket settings without a token. All clients block redirects that change scheme, host or port. Set each base URL to its final address, including HTTPS.
   # The names stay fixed, because users download them through releases/latest/download/.
   extra_files:
     - glob: ./scripts/install.ps1

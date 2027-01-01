@@ -21,7 +21,3 @@ Setup ignores OMP profiles and the variables `OMP_PROFILE`, `PI_PROFILE`, `PI_CO
 If `disabledServers` in `~/.omp/agent/mcp.json` contains `"atlassian"`, setup warns you but does not change the list. To enable the server, run `/mcp enable atlassian` in OMP.
 
 Close and reopen OMP after setup.
-
-## Old installer
-
-The deprecated installers select OMP with `--agents omp` or `-Agents Omp`. The Bash version needs `jq`. They refuse a conflicting `atlassian` entry unless you add `--replace` or `-Replace`, and refuse files that are not valid UTF-8 JSON.

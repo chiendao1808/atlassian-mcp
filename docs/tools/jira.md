@@ -1,21 +1,26 @@
 # Jira Tools
 
-The Jira module registers one canonical, unversioned Jira tool roster after valid `JIRA_BASE_URL` static configuration. `JIRA_API_VERSION` selects the implementation:
+The Jira module registers one canonical, unversioned Jira tool roster when it has a valid Jira base URL. The settings come from one source: the settings file that `atlassian-mcp setup` writes, when the server starts with `--config`, or environment variables without it. The Jira version selects the implementation:
 
 | Value | Authentication | Registered surface |
 |---|---|---|
-| unset or `legacy` | `jira_authenticate` accepts username/password or falls back to `JIRA_USERNAME`/`JIRA_PASSWORD`; credentials stay in process memory. | Legacy Jira Server `/rest/api/2` roster. |
-| `10.7` | `JIRA_ACCESS_TOKEN` is required at startup; `jira_authenticate` has an empty input schema and revalidates the configured token with `GET /myself`. | Jira Data Center 10.7 partial rollout, exactly 36 tools. |
+| unset (environment variables only) or `legacy` | `jira_authenticate` accepts username/password or falls back to the configured user name and password; credentials stay in process memory. | Legacy Jira Server `/rest/api/2` roster. |
+| `10.7` | An access token is required at startup; `jira_authenticate` has an empty input schema and revalidates the configured token with `GET /myself`. | Jira Data Center 10.7 partial rollout, exactly 36 tools. |
 
-Static Jira 10.7 configuration:
+Jira settings:
 
-| Variable | Default | Notes |
-|---|---|---|
-| `JIRA_API_VERSION` | `legacy` | Must be `legacy` or `10.7`. |
-| `JIRA_ACCESS_TOKEN` | none | Required only when `JIRA_API_VERSION=10.7`; sent as Bearer auth and never accepted through tool input. |
-| `JIRA_MAX_ATTACHMENT_BYTES` | `104857600` | Positive decimal byte ceiling for one decoded attachment upload. Invalid values disable Jira registration. |
+| Settings file | Environment variable | Default | Notes |
+|---|---|---|---|
+| `jira.url` | `JIRA_BASE_URL` | none | Enables Jira. |
+| `jira.apiVersion` | `JIRA_API_VERSION` | `legacy` | Must be `legacy` or `10.7`. Required in the settings file. |
+| `jira.token` | `JIRA_ACCESS_TOKEN` | none | Required for `10.7`; sent as Bearer auth and never accepted through tool input. |
+| `jira.username`, `jira.password` | `JIRA_USERNAME`, `JIRA_PASSWORD` | none | Optional, `legacy` only. |
+| `jira.caFile` | `JIRA_CA_FILE` | system | CA file when TLS verification is on. |
+| `jira.maxAttachmentBytes` | `JIRA_MAX_ATTACHMENT_BYTES` | `104857600` | Positive byte ceiling for one decoded attachment upload, `10.7` only. Invalid values disable Jira registration. |
 
-The Bash and PowerShell installers configure `JIRA_API_VERSION` as `legacy` by default. Legacy installs may map optional `JIRA_USERNAME`/`JIRA_PASSWORD`; Jira 10.7 maps the variable named by `--jira-access-token-env` / `-JiraAccessTokenEnv` to `JIRA_ACCESS_TOKEN`. Bash requires a non-whitespace selected token only for non-interactive installs or Codex configuration. Interactive non-Codex Bash installs may defer token resolution to wrapper runtime; dry-runs may omit it because they validate arguments without writing a wrapper or config. PowerShell has no wrapper and resolves a non-whitespace token at install time. Do not put the token value in installer commands, URLs, logs, or docs.
+Run `atlassian-mcp setup` to enter these settings. It asks for the URL, the Jira version and the token, or for the user name and password with `legacy`, and checks them with your server. See the [README](../../README.md#setup). Setup does not ask for `jira.maxAttachmentBytes`; add it to the settings file yourself if you need it. Setup keeps a valid value.
+
+The old installers `install-from-remote.sh` and `install-from-remote.ps1` are deprecated. See [Move from the old installers](../../README.md#move-from-the-old-installers). Do not put a token in installer commands, URLs, logs or docs.
 
 Jira 10.7 registers these 36 canonical tools:
 

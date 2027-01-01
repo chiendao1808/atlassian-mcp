@@ -68,6 +68,9 @@ function New-IsolatedInstaller($Path, $Destination) {
     if (@(Get-EnvironmentCalls $source | Where-Object { $_.TargetName -eq 'User' }).Count -ne 0) {
         Fail 'isolation: persistent User access remains after redirect'
     }
+    # The child sets PSModulePath itself, since 5.1 re-adds hosted images' many modules at startup (20+ s to analyze).
+    $paramEnd = [System.Management.Automation.Language.Parser]::ParseInput($source, [ref]$null, [ref]$null).ParamBlock.Extent.EndOffset
+    $source = $source.Insert($paramEnd, "`r`n`$env:PSModulePath = `$PSHOME + '\Modules'")
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Destination) | Out-Null
     [System.IO.File]::WriteAllText($Destination, $source, (New-Object System.Text.UTF8Encoding($false)))
 }
@@ -261,7 +264,9 @@ function Invoke-InstallerCase($Name, [string[]]$Arguments, [hashtable]$ExtraEnv 
                 "'{0}'" -f ($arg.Replace("'", "''"))
             }
         }
+        # The child sets PSModulePath itself, since 5.1 re-adds hosted images' many modules at startup (20+ s to analyze).
         $runnerPreamble = @"
+`$env:PSModulePath = `$PSHOME + '\Modules'
 `$InstallerPath = '$installerLiteral'
 `$InstallerCommand = "& '`$InstallerPath' $($commandParts -join ' ')"
 "@

@@ -111,7 +111,9 @@ function Install-Sentinel($Case) {
 # The child host fakes the downloaders, pipes the script into Invoke-Expression as "irm | iex"
 # does (or calls it with arguments), then runs one more command to prove the host survived.
 # "latest" moves from v1.2.3 to v9.9.9 after the first lookup, so a second resolution shows.
+# The child sets PSModulePath itself, since 5.1 re-adds hosted images' many modules at startup (20+ s to analyze).
 $HostScript = @'
+$env:PSModulePath = $PSHOME + '\Modules'
 $ErrorActionPreference = 'Continue'
 if ($HOME -ne $env:USERPROFILE) { Write-Output "harness: HOME was not isolated: $HOME"; exit 97 }
 [System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy('http://127.0.0.1:9')

@@ -465,6 +465,7 @@ validate_config_json_file() {
   command -v iconv >/dev/null 2>&1 || die "iconv is required to check existing config at $path"
   # UTF-16LE cannot represent values above U+10FFFF, unlike glibc's UTF-8 output.
   iconv -f UTF-8 -t UTF-16LE "$path" >/dev/null 2>&1 || die "existing config at $path is not valid UTF-8 or could not be checked"
+  # shellcheck disable=SC2094 # Both commands only read the file.
   LC_ALL=C tr -d '\000' <"$path" | cmp -s - "$path" || die "existing config at $path is not valid JSON or could not be checked"
   # Remove strings so every remaining token must be a JSON scalar.
   # grep status 1 means nothing was found; any other failure must not look like success.

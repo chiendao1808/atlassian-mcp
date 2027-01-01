@@ -133,6 +133,7 @@ esac
 FAKE_UNAME
   local tool
   for tool in git go claude codex cursor kiro kiro-cli omp; do
+    # shellcheck disable=SC2016 # $* and $FAKE_CASE are for the generated script, not for this shell.
     printf '#!/usr/bin/env bash\necho "%s $*" >>"$FAKE_CASE/forbidden"\nexit 99\n' "$tool" >"$dir/$tool"
   done
   chmod +x "$dir"/*

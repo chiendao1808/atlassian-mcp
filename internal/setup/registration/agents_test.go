@@ -647,15 +647,16 @@ func TestProjectLinksOutOfTheProject(t *testing.T) {
 	// Link targets with "..": what the system opens decides, not the text of the target. "shared"
 	// is a link to a folder two levels down outside the project.
 	for name, tc := range map[string]struct {
-		target   func(project string) string
-		existing bool   // the file outside exists
-		refusal  string // empty: any refusal
+		target    func(project string) string
+		existing  bool   // the file outside exists
+		refusal   string // empty: any refusal
+		collapses bool   // the target is the project itself once ".." is resolved as text
 	}{
 		"relative":                {target: func(string) string { return "shared/.." }, refusal: outsideProblem},
 		"relative, existing file": {target: func(string) string { return "shared/.." }, existing: true, refusal: outsideProblem},
-		"absolute":                {target: func(p string) string { return p + "/shared/.." }, refusal: outsideProblem},
-		"absolute, existing file": {target: func(p string) string { return p + "/shared/.." }, existing: true, refusal: outsideProblem},
-		"after a missing element": {target: func(string) string { return "nothere/.." }},
+		"absolute":                {target: func(p string) string { return p + "/shared/.." }, refusal: outsideProblem, collapses: true},
+		"absolute, existing file": {target: func(p string) string { return p + "/shared/.." }, existing: true, refusal: outsideProblem, collapses: true},
+		"after a missing element": {target: func(string) string { return "nothere/.." }, collapses: true},
 		"loop":                    {target: func(string) string { return ".cursor/.." }},
 	} {
 		t.Run("dot dot in a link target, "+name, func(t *testing.T) {
@@ -670,11 +671,23 @@ func TestProjectLinksOutOfTheProject(t *testing.T) {
 			}
 			before := files(t, outside)
 			symlink(t, inner, filepath.Join(project, "shared"))
-			symlink(t, filepath.FromSlash(tc.target(project)), filepath.Join(project, ".cursor"))
-			_, err := s.Plan(context.Background(), Cursor, project)
-			var refused *FileError
-			if !errors.As(err, &refused) || tc.refusal != "" && refused.Problem != tc.refusal {
-				t.Fatalf("error %v, want a refusal before anything is written", err)
+			link := filepath.Join(project, ".cursor")
+			symlink(t, filepath.FromSlash(tc.target(project)), link)
+			// Windows can resolve ".." as text, so the link may open the project itself. Nothing
+			// leaves the project then, and the file must be written there.
+			opened, linkErr := os.Stat(link)
+			own, projectErr := os.Stat(project)
+			if runtime.GOOS == "windows" && tc.collapses && linkErr == nil && projectErr == nil && os.SameFile(opened, own) {
+				apply(t, s, Cursor, project)
+				if e := entry(t, filepath.Join(project, "mcp.json")); e["command"] != "atlassian-mcp" {
+					t.Fatalf("entry %v", e)
+				}
+			} else {
+				_, err := s.Plan(context.Background(), Cursor, project)
+				var refused *FileError
+				if !errors.As(err, &refused) || tc.refusal != "" && refused.Problem != tc.refusal {
+					t.Fatalf("error %v, want a refusal before anything is written", err)
+				}
 			}
 			if after := files(t, outside); !slices.Equal(before, after) {
 				t.Fatalf("outside the project: %v", after)
